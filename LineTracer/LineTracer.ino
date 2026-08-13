@@ -59,12 +59,13 @@ int IR_WHITE[4] = {   54,   51,   47,   46 };   // 흰선/밝은 표면 위
 /* ==================== 조향 서보 (Servo_Check 결과) ======================= */
 // 부호 규약 : +us = 우회전, -us = 좌회전
 #define STEER_CENTER_DEF 1540   // 직진 (실측)
-#define STEER_MECH_L     1300   // 좌 기계 한계 (-240)
-#define STEER_MECH_R     1780   // 우 기계 한계 (+240)
-// 기계 한계에 계속 힘을 주면 서보가 탄다. 실제로는 한 단계 안쪽까지만 쓴다.
-// 다만 이 트랙은 급코너에서 거의 최대 조향이 필요하므로(필요 약 25도 vs 가동 22도)
-// 마진을 15us 만 남기고 최대한 쓴다.
-#define STEER_MAX         225   // 중립에서 좌우로 쓸 최대 us
+#define STEER_MECH_L     1120   // 좌 기계 한계 (-420)
+#define STEER_MECH_R     1960   // 우 기계 한계 (+420)
+// Servo_Check 재측정 결과 ±420us(약 38도)까지 간다. 이전에 ±240(22도)로 알았던 것은
+// 측정을 보수적으로 멈춘 값이었다. 가동범위가 75% 늘었고, 최소 회전반경은
+// 휠베이스/tan(36도) = 휠베이스 x 1.38 로 이전(x2.54) 대비 약 45% 줄어든다.
+// 기계 한계에 계속 힘을 주면 서보가 타므로 25us 마진을 남긴다.
+#define STEER_MAX         395   // 중립에서 좌우로 쓸 최대 us (약 36도)
 
 /* ========================================================================
    ▼▼▼ 튜닝 상수 — 대회장에서는 여기만 만지면 됩니다 ▼▼▼
@@ -79,17 +80,15 @@ int IR_WHITE[4] = {   54,   51,   47,   46 };   // 흰선/밝은 표면 위
 //    책상 위에서 USB 를 꽂을 때는 바퀴를 띄우거나 카운트다운 중 BOOT 를 누를 것.
 #define AUTOSTART_MS 2000
 
-/* --- 속도 (0~255) ---------------------------------------------------------
-   ★ 주의 : 이 값은 '실제 PWM'이 아니다. driveL/R 에서 데드존(60) 위로 끌어올려
-     매핑되므로 실효 PWM = 60 + (v-1)*195/254 가 된다.
-         v 95 -> PWM 132      v 50 -> PWM 97
-         v 78 -> PWM 119      v 30 -> PWM  82
-     즉 v 를 95에서 78로 낮춰도 실제로는 10% 밖에 안 줄어든다. 체감되는 감속을
-     하려면 v 를 훨씬 낮게 잡아야 한다.
+/* --- 속도 (= 실제 PWM 0~255) ----------------------------------------------
+   데드존 매핑을 제거했으므로 이 값이 곧 모터에 나가는 PWM 이다. 환산이 없다.
 
-   완주가 확인되면 + 로 5씩 올려 한계를 찾을 것.                              */
-int V_MAX  = 45;   // 실효 PWM 94
-int V_MIN  = 20;   // 실효 PWM 75. 노면 저항에 멈추면 올릴 것
+   ※ V_MIN 을 높게 잡는 이유
+     앞바퀴를 36도까지 꺾으면 타이어가 심하게 끌려서 직선보다 부하가 훨씬 크다.
+     직선에서 도는 출력이라도 코너에서는 못 이기고 멈춘다(실주행으로 확인).
+     그래서 코너 최저 출력을 넉넉히 잡는다. 코너에서 멈추면 더 올릴 것.       */
+int V_MAX  = 140;
+int V_MIN  = 100;
 
 /* --- 정지선 번호 기반 저속 구간 -------------------------------------------
    정지선은 이 트랙에서 유일하게 안정적으로 인식되는 지형지물이라, 세어 두면
@@ -100,7 +99,7 @@ int V_MIN  = 20;   // 실효 PWM 75. 노면 저항에 멈추면 올릴 것
    번호는 '전원 ON 이후 통과한 순서'다. 출발 위치를 바꾸면 번호도 바뀐다.
    텔레메트리의 #n 으로 실제 번호를 확인할 수 있다.                            */
 const int SLOW_AFTER_STOP[] = { 2, 3, 0 };
-int V_SLOW = 34;              // 저속 구간 최고속도 (실효 PWM 85)
+int V_SLOW = 115;             // 저속 구간 최고속도
 
 // 복귀 조건: 최소 시간이 지났고 + 저역통과 오차가 충분히 낮아졌을 때(= 굽이 통과).
 // 굽이 사이 짧은 직선에서 성급히 복귀하지 않도록 최소 시간을 둔다.
@@ -122,12 +121,16 @@ float KI     = 300.0f;   // 평탄구간 탈출력. 복귀가 굼뜨면 올릴 �
    바깥 센서는 중앙에서 20mm만 벗어나도 n=0.99 로 포화되어 error 가 0.40 에
    고정된다(실측). 선형 비례로는 그 구간에서 350*0.4=140us(13도) 밖에 안 나와
    최대 조향 21.5도의 60% 만 쓰게 되고, 코너에서 그대로 밀려난다.
-   조향 = KP * error * (1 + K_PROG * |error|) 로 누진시키면:
-       error 0.1 ->  42us ( 4.0도)   중앙 근처는 부드럽게 (직선 진동 방지)
-       error 0.2 ->  98us ( 9.4도)
-       error 0.4 -> 252us -> 최대 (21.5도)   코너에서는 단숨에 최대 조향
+   조향 = KP * error * (1 + K_PROG * |error|) 로 누진시킨다.
+   K_PROG 4.5 (STEER_MAX 395 기준):
+       error 0.1 ->  51us ( 4.6도)   중앙 근처는 부드럽게 (직선 진동 방지)
+       error 0.2 -> 133us (11.9도)
+       error 0.4 -> 392us -> 최대 (36도)     코너에서는 단숨에 최대 조향
+   ※ us -> 각도 비율은 링키지가 정하므로 조향범위를 넓혀도 중앙 근처 반응은
+     그대로다(42us는 여전히 약 4도). 넓어진 범위를 코너에서 실제로 쓰려면
+     K_PROG 를 함께 올려야 한다. 그래서 2.0 -> 4.5 로 조정했다.
    직선 안정성을 지키면서 코너 조향만 키우는 것이 목적이다.                     */
-float K_PROG = 2.0f;
+float K_PROG = 4.5f;
 #define I_MAX    0.30f   // 적분 상한 (조향 기여 최대 KI*I_MAX = 90us)
 #define I_BAND   0.10f   // 이만큼 벗어나야 적분 시작
 #define I_RATE     4.0f  // 적분 누적 속도 배수. 1.0 이면 상한까지 0.75초가 걸려
@@ -148,23 +151,6 @@ float K_SLOW = 110.0f;
    속도가 낮게 유지되고, 진짜 긴 직선에서만 서서히 붙는다.                      */
 #define ERR_LP_UP  0.060f   // 감속 방향 (τ약 83ms)
 #define ERR_LP_DN  0.008f   // 가속 방향 (τ약 625ms)
-
-/* --- 코너 제동 -------------------------------------------------------------
-   PWM 을 낮추는 것은 '덜 밀어주는 것'이지 '세우는 것'이 아니다. 차에 관성이 있어
-   base 를 50->30 으로 낮춰도(PWM 97->82) 속도는 코너를 다 지날 때까지 서서히만
-   줄어든다. 눈에 띄는 코너 감속을 하려면 H브리지 양단을 단락시켜 실제로 제동해야 한다.
-
-   발동 조건은 저역통과 오차(errLP)를 쓴다. 예전에 순간 변화율(dErr)로 걸었더니
-   직선에서 선을 스칠 때마다 발동해 주행이 끊겼다. errLP 는 '지속적으로 벗어나
-   있을 때'만 올라가므로 짧은 스침은 대부분 걸러진다.
-
-   펄스를 짧게(50ms), 잠금도 짧게(250ms) 두어 긴 코너에서는 반복 제동이 걸리게 한다.
-   한 번 크게 잡는 것보다 부드럽고, 코너 중간에 잠금으로 놓치는 일도 없다.
-   직선에서 자꾸 끊기면 임계를 올리고, 코너 감속이 부족하면 내릴 것. (u 키로 on/off) */
-bool  CBRAKE_ON     = true;
-float CBRAKE_ERRLP  = 0.32f;   // 이 저역통과 오차를 넘으면 제동
-#define CBRAKE_MS      50      // 제동 펄스 길이
-#define CBRAKE_LOCK   250      // 재발동 잠금
 
 /* --- 조향 래치 ------------------------------------------------------------
    이 차의 센서는 사실상 이진이다 — 중앙에서 20mm만 벗어나도 바깥 센서가 포화되고,
@@ -211,7 +197,7 @@ float LATCH_OUT  = 0.15f;   // 래치 해제 오차
    코너에서 밖으로 밀리면 올리고, 안쪽으로 파고들면 내릴 것. (F / f 키)        */
 float DIFF_GAIN = 1.0f;
 #define DIFF_MAX      1.0f
-#define INNER_MIN_FWD  30   // 안쪽 바퀴 최소 전진값 (명령 속도가 더 낮으면 그쪽을 따름)
+#define INNER_MIN_FWD  90   // 안쪽 바퀴 최소 PWM (명령 속도가 더 낮으면 그쪽을 따름)
 
 /* --- 센서 가중치 -----------------------------------------------------------
    바깥(IR1/IR4)은 경계선에서 5mm, 안쪽(IR2/IR3)은 45mm 떨어져 있다.
@@ -219,9 +205,16 @@ float DIFF_GAIN = 1.0f;
 #define W_OUT  1.0f      // IR1, IR4
 #define W_IN   1.5f      // IR2, IR3
 
-/* --- 모터 데드존 (Motor_Check 의 d/e 명령으로 측정한 값으로 교체) -------- */
-#define PWM_DEADZONE_L  60
-#define PWM_DEADZONE_R  60
+/* --- 모터 데드존 -----------------------------------------------------------
+   Motor_Check 계단식 실측 결과, 양쪽 동시 구동에서는 아주 낮은 PWM 에서도
+   차가 움직였다. (한쪽 모터만으로는 PWM 150 에서도 못 움직였는데, 그건
+   정지한 반대쪽 바퀴까지 끌어야 하는 전혀 다른 부하 조건이었다.)
+
+   그래서 데드존 보정을 0 으로 두어 명령값이 그대로 PWM 으로 나가게 한다.
+   보정을 60 으로 두면 명령 0~255 가 PWM 60~255 로 압축되어, 속도를 낮춰도
+   실제로는 거의 안 줄어든다. 세션 내내 '감속이 체감되지 않던' 원인이었다.   */
+#define PWM_DEADZONE_L  0
+#define PWM_DEADZONE_R  0
 
 /* --- 표면 판정 임계 (정규화 0.0=검정 ~ 1.0=흰색) ------------------------- */
 #define TH_BRIGHT   0.70f
@@ -311,8 +304,6 @@ int      lastBase  = 0;
 int      lastDir   = 1;          // +1 = 왼쪽으로 밀림, -1 = 오른쪽으로 밀림
 
 uint32_t brightSince[4] = {0,0,0,0};
-uint32_t cbrakeUntil     = 0;  // 코너 제동 펄스 종료 시각
-uint32_t cbrakeLockUntil = 0;  // 코너 제동 재발동 잠금
 int      latchDir      = 0;    // 조향 래치 : 0 없음, +1 우, -1 좌
 uint32_t latchHighSince = 0;   // 진입 조건 지속 시작 시각
 uint32_t latchLowSince  = 0;   // 해제 조건 지속 시작 시각
@@ -644,15 +635,8 @@ void runDrive() {
   int base = constrain(vTop - (int)(K_SLOW * slowSig), V_MIN, vTop);
   lastBase = base;
 
-  // 코너 제동 : 지속 편차가 크면 짧게 실제 제동을 건다 (위 CBRAKE 주석 참고)
-  if (CBRAKE_ON && now >= cbrakeLockUntil && errLP > CBRAKE_ERRLP) {
-    cbrakeUntil     = now + CBRAKE_MS;
-    cbrakeLockUntil = now + CBRAKE_LOCK;
-  }
-
-  steerRel(steer);                       // 제동 중에도 조향은 계속 건다
-  if (now < cbrakeUntil) motorsBrake();
-  else                   driveRear(base, steer);
+  steerRel(steer);
+  driveRear(base, steer);
 }
 
 /* --------------------------- 정지선 처리 --------------------------------- */
@@ -957,9 +941,6 @@ void handleSerial() {
       case ']': LATCH_IN = min(0.90f, LATCH_IN + 0.05f); printCfg(); break;
       case '[': LATCH_IN = max(0.05f, LATCH_IN - 0.05f); printCfg(); break;
       case 'n': LATCH_ON = !LATCH_ON; printCfg(); break;
-      case 'u': CBRAKE_ON = !CBRAKE_ON; printCfg(); break;
-      case 'w': CBRAKE_ERRLP = max(0.05f, CBRAKE_ERRLP - 0.03f); printCfg(); break;
-      case 'W': CBRAKE_ERRLP = min(0.90f, CBRAKE_ERRLP + 0.03f); printCfg(); break;
       case 'F': DIFF_GAIN = min(DIFF_MAX, DIFF_GAIN + 0.1f); printCfg(); break;
       case 'f': DIFF_GAIN = max(0.0f, DIFF_GAIN - 0.1f); printCfg(); break;
       case '.': steerCenter += 5; steerRel(lastSteer); saveCalib(); printCfg(); break;
@@ -995,8 +976,6 @@ void printCfg() {
                 V_MAX, V_MIN, KP, KD, KI, K_SLOW, K_PROG);
   Serial.printf("[조향] 중립 %d us  가동 +-%d us  뒷바퀴차동 %.2f\n",
                 steerCenter, STEER_MAX, DIFF_GAIN);
-  Serial.printf("[코너제동] %s  errLP 임계 %.2f  펄스 %dms\n",
-                CBRAKE_ON ? "ON" : "OFF", CBRAKE_ERRLP, CBRAKE_MS);
   Serial.printf("[뒷바퀴차동] %.2f  (안쪽 최소 전진 %d - 양쪽 다 전진 유지)\n",
                 DIFF_GAIN, INNER_MIN_FWD);
   Serial.printf("[조향래치] %s  진입 %.2f / 해제 %.2f  (현재 %s)\n",
