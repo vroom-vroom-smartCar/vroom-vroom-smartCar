@@ -87,8 +87,8 @@ int IR_WHITE[4] = {   54,   51,   47,   46 };   // 흰선/밝은 표면 위
      앞바퀴를 36도까지 꺾으면 타이어가 심하게 끌려서 직선보다 부하가 훨씬 크다.
      직선에서 도는 출력이라도 코너에서는 못 이기고 멈춘다(실주행으로 확인).
      그래서 코너 최저 출력을 넉넉히 잡는다. 코너에서 멈추면 더 올릴 것.       */
-int V_MAX  = 140;
-int V_MIN  = 100;
+int V_MAX  = 120;
+int V_MIN  = 90;
 
 /* --- 정지선 번호 기반 저속 구간 -------------------------------------------
    정지선은 이 트랙에서 유일하게 안정적으로 인식되는 지형지물이라, 세어 두면
@@ -98,7 +98,10 @@ int V_MIN  = 100;
    아래 번호의 정지선에서 재출발하면 저속 구간에 진입한다 (1번부터, 0 = 목록 끝).
    번호는 '전원 ON 이후 통과한 순서'다. 출발 위치를 바꾸면 번호도 바뀐다.
    텔레메트리의 #n 으로 실제 번호를 확인할 수 있다.                            */
-const int SLOW_AFTER_STOP[] = { 2, 3, 0 };
+// ※ 지금은 비워 둔다. {2,3} 은 추측값이었고, 실제 어려운 구간이 다른 번호라면
+//    엉뚱한 곳에서 느려지고 정작 필요한 곳은 빠르게 진입한다. 전 구간을 같은
+//    조건으로 통과시킨 뒤, 랩타임을 줄이는 단계에서 실제 번호를 확인해 넣을 것.
+const int SLOW_AFTER_STOP[] = { 0 };
 int V_SLOW = 115;             // 저속 구간 최고속도
 
 // 복귀 조건: 최소 시간이 지났고 + 저역통과 오차가 충분히 낮아졌을 때(= 굽이 통과).
@@ -113,24 +116,35 @@ int V_SLOW = 115;             // 저속 구간 최고속도
    15~45mm 구간에서 error 가 0.40 에 고정된다(평탄구간, 실측 확인). 비례항만으로는
    이 구간의 복귀력이 부족해 슬금슬금 밀려 이탈한다. 편차가 지속되면 I 가
    조향을 키워 빠져나온다. 긴 코너 와인드업은 누설(I_LEAK)로 억제한다.        */
-float KP     = 350.0f;   // 중앙 근처 기본 감도. 직선에서 떨면 낮출 것
-float KD     =  70.0f;   // 진동 억제. 떨면 올릴 것
-float KI     = 300.0f;   // 평탄구간 탈출력. 복귀가 굼뜨면 올릴 것
+float KP     = 150.0f;   // 중앙 근처 기본 감도. 직선에서 떨면 낮출 것
+float KD     =  80.0f;   // 진동 억제. 떨면 올릴 것
+/* ※ 한때 70 -> 35 로 낮췄다가 되돌렸다. 미분 필터를 넣으면서 같이 낮췄더니
+   감쇠가 이중으로 줄어, 큰 오차에서 복귀할 때 반대편까지 튕겨나가 이탈했다
+   (실측: 오른쪽끝 -> 중앙 -> 왼쪽끝 -> 이탈이 0.5초). 필터가 노이즈를 이미
+   걸러주므로 KD 를 올려도 직선은 안전하다. */
+/* 미분 저역통과 계수. 센서 아날로그값이 ±0.2~0.3 흔들리는데 1주기 생값을 그대로
+   쓰면 KD*0.23*10 = 161us(14도) 짜리 조향 스파이크가 직선에서도 튄다(실측 확인).
+   그 요동이 코너 진입 자세를 망치고, 커진 오차가 속도까지 최저속에 고정시켰다. */
+#define DERR_LP  0.20f
+float KI     = 220.0f;   // 평탄구간 탈출력. 복귀가 굼뜨면 올릴 것
 
 /* 누진 비례 계수 --------------------------------------------------------------
    바깥 센서는 중앙에서 20mm만 벗어나도 n=0.99 로 포화되어 error 가 0.40 에
    고정된다(실측). 선형 비례로는 그 구간에서 350*0.4=140us(13도) 밖에 안 나와
    최대 조향 21.5도의 60% 만 쓰게 되고, 코너에서 그대로 밀려난다.
    조향 = KP * error * (1 + K_PROG * |error|) 로 누진시킨다.
-   K_PROG 4.5 (STEER_MAX 395 기준):
-       error 0.1 ->  51us ( 4.6도)   중앙 근처는 부드럽게 (직선 진동 방지)
-       error 0.2 -> 133us (11.9도)
-       error 0.4 -> 392us -> 최대 (36도)     코너에서는 단숨에 최대 조향
-   ※ us -> 각도 비율은 링키지가 정하므로 조향범위를 넓혀도 중앙 근처 반응은
-     그대로다(42us는 여전히 약 4도). 넓어진 범위를 코너에서 실제로 쓰려면
-     K_PROG 를 함께 올려야 한다. 그래서 2.0 -> 4.5 로 조정했다.
-   직선 안정성을 지키면서 코너 조향만 키우는 것이 목적이다.                     */
-float K_PROG = 4.5f;
+   K_PROG 3.0 / KP 150 (STEER_MAX 395 기준):
+       error 0.2 ->  48us ( 4.3도)   직선 스침 - 부드럽게
+       error 0.4 -> 132us (12.0도)   바깥 센서 포화
+       error 0.6 -> 252us (22.8도)   코너
+       error 0.8 -> 408us -> 최대     급코너
+     KP 를 올리면 직선까지 같이 민감해지므로, 큰 오차 구간만 키우는 K_PROG 로
+     조정한다. 코너에서 밀리면 K_PROG 를 올리고(P 키), 직선에서 떨면 내린다(p 키).
+   ※ 한때 4.5 까지 올렸다가 되돌렸다. 조향범위를 21.5도에서 36도로 넓힌 뒤
+     4.5 로 두었더니 error 0.4(중앙에서 20mm)에서 이미 최대 조향이 나가서,
+     직선에서도 조향이 튀고 코너에서는 36도<->0도를 왕복하며 끊겼다.
+     비례 제어가 중간값에 머물 수 있어야 부드럽게 간다.                        */
+float K_PROG = 3.0f;
 #define I_MAX    0.30f   // 적분 상한 (조향 기여 최대 KI*I_MAX = 90us)
 #define I_BAND   0.10f   // 이만큼 벗어나야 적분 시작
 #define I_RATE     4.0f  // 적분 누적 속도 배수. 1.0 이면 상한까지 0.75초가 걸려
@@ -143,14 +157,46 @@ float K_PROG = 4.5f;
    필요 조향각(약 25도)이 서보 가동범위(22도)에 육박해서 여유가 거의 없다.
    즉 속도로 반경을 벌 수 없으므로 코너에서는 확실히 줄여야 한다.
    코너에서 밖으로 밀리면(언더스티어) 더 올릴 것.                             */
-float K_SLOW = 110.0f;
+float K_SLOW = 60.0f;
 /* 저역통과 계수를 비대칭으로 둔다.
    감속(오차 증가)은 빠르게, 가속(오차 감소)은 느리게.
    대칭이면 연속 코너 사이의 짧은 직선에서도 속도가 다시 올라가(계산상 60->82)
    다음 코너에 과속으로 진입한다. 가속만 느리게 하면 굽이가 이어지는 동안
    속도가 낮게 유지되고, 진짜 긴 직선에서만 서서히 붙는다.                      */
 #define ERR_LP_UP  0.060f   // 감속 방향 (τ약 83ms)
-#define ERR_LP_DN  0.008f   // 가속 방향 (τ약 625ms)
+#define ERR_LP_DN  0.012f   // 가속 방향 (τ약 417ms)
+// 연속 코너 대비로 625ms 까지 늦췄었으나, 지금은 연속코너 감지가 별도로 있어
+// 중복이다. 느리면 코너를 빠져나와도 짧은 직선에서 가속할 틈이 없다.
+
+/* --- 코너 직후 감속 유지 (A) ------------------------------------------------
+   센서가 앞범퍼에 있어 전방 주시거리가 0 이므로, '이 굽이가 연속의 시작인지'는
+   원리적으로 알 수 없다. 그래서 예측 대신 '코너를 한 번 겪으면 잠시 경계 태세를
+   유지'한다. 첫 굽이는 어쩔 수 없지만 2번째 이후 굽이는 반드시 느린 상태로
+   진입하게 되어, 연속 구간에서 속도가 누적되는 것을 막는다.
+
+   연속코너 감지(Z)는 두 번째 전환 이후에야 켜져서 사후 대응이지만, 이쪽은
+   첫 코너 직후부터 걸리므로 훨씬 빠르다. 둘은 같이 쓴다.
+   단독 코너 뒤에도 이 시간만큼 느려지므로 랩타임을 조금 잃는 것이 대가다.     */
+#define CORNER_ERR      0.35f   // 이 오차를 넘으면 '코너를 겪었다'로 판정
+#define CORNER_HOLD_MS   1800   // 그 이후 속도 상한을 낮게 유지할 시간
+int V_CORNER = 95;              // 코너 직후 구간 속도 상한
+
+/* --- 연속 코너(지그재그) 감지 ------------------------------------------------
+   단일 코너는 통과 후 직선에서 자세를 회복할 여유가 있지만, 90도 코너가 연달아
+   있으면 첫 굽이를 벗어난 상태 그대로 다음 굽이에 진입해 오차가 누적된다.
+   그렇다고 V_MIN 을 전역으로 낮추면 일반 코너에서 토크가 모자라 멈춘다.
+
+   그래서 '짧은 시간 안에 오차 부호가 여러 번 뒤집히는 것'으로 연속 코너를
+   판정하고, 그 구간에서만 속도 상한을 V_CHICANE 로 더 낮춘다.
+   정지선 번호로 구간을 지정하는 방식과 달리 코스 지식이 필요 없고,
+   출발 위치가 바뀌어도 그대로 작동한다.                                        */
+#define CHIC_ERR     0.30f   // 이 크기를 넘는 오차만 부호 전환으로 센다 (노이즈 배제)
+#define CHIC_WIN_MS   1600   // 관찰 창
+#define CHIC_FLIPS       2   // 창 안에 이만큼 전환되면 연속 코너로 판정
+int V_CHICANE = 85;          // 연속 코너 구간 속도 상한 (V_MIN 보다 낮게)
+/* 판정은 '두 번째 전환' 이후에야 켜지므로 그대로 두면 굽이마다 껐다 켜졌다 한다.
+   한 번 발동하면 이만큼 유지해서 구간 전체를 낮은 속도로 통과시킨다. */
+#define CHIC_HOLD_MS  2500
 
 /* --- 조향 래치 ------------------------------------------------------------
    이 차의 센서는 사실상 이진이다 — 중앙에서 20mm만 벗어나도 바깥 센서가 포화되고,
@@ -178,7 +224,9 @@ float K_SLOW = 110.0f;
 
      결과적으로 래치는 '평소에는 안 걸리고, 정말 밀려날 때만 최대 조향으로
      개입하는 안전망'으로 동작한다. 가벼운 편차는 누진 비례 제어가 처리한다.    */
-bool  LATCH_ON   = true;
+// ※ 기본 OFF. 조향범위를 36도로 넓히고 누진 비례를 쓰는 지금은 필요 없고,
+//    실측 텔레메트리에서 오히려 해로웠다(아래 부호 전환 버그 참고). n 키로 켤 수 있다.
+bool  LATCH_ON   = false;
 float LATCH_IN   = 0.55f;   // 래치 진입 오차 (안쪽 센서가 걸려야 넘는 값)
 float LATCH_OUT  = 0.15f;   // 래치 해제 오차
 #define LATCH_IN_MS    30   // 진입 지속 조건
@@ -195,7 +243,7 @@ float LATCH_OUT  = 0.15f;   // 래치 해제 오차
      좌우 속도차만 만든다. 양쪽 다 전진하므로 트랙에서 정상 주행한다.
 
    코너에서 밖으로 밀리면 올리고, 안쪽으로 파고들면 내릴 것. (F / f 키)        */
-float DIFF_GAIN = 1.0f;
+float DIFF_GAIN = 0.5f;
 #define DIFF_MAX      1.0f
 #define INNER_MIN_FWD  90   // 안쪽 바퀴 최소 PWM (명령 속도가 더 낮으면 그쪽을 따름)
 
@@ -247,7 +295,7 @@ float DIFF_GAIN = 1.0f;
 /* --- 제어 주기 ----------------------------------------------------------- */
 #define LOOP_HZ      200
 #define DT_US        (1000000 / LOOP_HZ)
-#define ADC_AVG        4
+#define ADC_AVG        8   // 노이즈 억제
 
 /* --- PWM ---------------------------------------------------------------- */
 #define PWM_FREQ   10000     // 구동 모터 (Motor_Check 에서 10kHz 정상 확인)
@@ -299,11 +347,19 @@ bool     bright[4];
 float    error = 0, prevError = 0;
 float    integ = 0;
 float    errLP = 0;
+float    dErrF = 0;              // 저역통과한 미분 (노이즈 스파이크 제거)
 int      lastSteer = 0;          // 마지막 조향 us (중립 기준 상대값)
 int      lastBase  = 0;
 int      lastDir   = 1;          // +1 = 왼쪽으로 밀림, -1 = 오른쪽으로 밀림
 
 uint32_t brightSince[4] = {0,0,0,0};
+#define CHIC_N 4
+uint32_t flipTimes[CHIC_N] = {0,0,0,0};   // 최근 부호 전환 시각
+int      flipIdx  = 0;
+int      prevSign = 0;
+bool     chicane  = false;
+uint32_t chicUntil = 0;
+uint32_t cornerUntil = 0;   // 코너 직후 감속 유지 종료 시각
 int      latchDir      = 0;    // 조향 래치 : 0 없음, +1 우, -1 좌
 uint32_t latchHighSince = 0;   // 진입 조건 지속 시작 시각
 uint32_t latchLowSince  = 0;   // 해제 조건 지속 시작 시각
@@ -401,6 +457,8 @@ void motorsBrake() {
 void resetControl() {
   prevError = 0; integ = 0; errLP = 0;
   latchDir = 0; latchHighSince = 0; latchLowSince = 0;
+  for (int i = 0; i < CHIC_N; i++) flipTimes[i] = 0;
+  flipIdx = 0; prevSign = 0; chicane = false; chicUntil = 0; cornerUntil = 0; dErrF = 0;
 }
 
 /* ------------------------------ 센서 ------------------------------------ */
@@ -560,6 +618,7 @@ void runDrive() {
 
   // ---- PID -> 조향 us ----
   float dErr = error - prevError;
+  dErrF = dErrF * (1.0f - DERR_LP) + dErr * DERR_LP;   // 노이즈 스파이크 제거
 
   // 오차 부호가 뒤집혔다 = 연속 코너의 방향 전환. 이전 굽이에서 상한까지 쌓인
   // 적분이 새 방향 조향을 방해한다(계산상 0.375초 동안 반대로 밀어냄).
@@ -573,7 +632,7 @@ void runDrive() {
   // 비례항을 누진적으로 (위 K_PROG 주석 참고)
   float steerP = KP * error * (1.0f + K_PROG * fabs(error));
 
-  int steer = (int)(steerP + KD * dErr * 10.0f + KI * integ);
+  int steer = (int)(steerP + KD * dErrF * 10.0f + KI * integ);
 
   // 급코너나 분기점에서는 좌우 바깥 센서가 동시에 밝아질 수 있다. 그러면
   // 가중합이 서로 상쇄되어 error 가 0 이 되고 조향이 풀려 코너를 벗어난다.
@@ -583,6 +642,13 @@ void runDrive() {
   // ---- 조향 래치 (위 LATCH_IN 주석 참고) ----
   if (LATCH_ON) {
     int dir = (error > 0) ? 1 : -1;
+    // ★ 오차 부호가 래치 방향과 반대가 되면 즉시 해제한다.
+    //   이 처리가 없으면 |error| 가 LATCH_OUT(0.15)~LATCH_IN(0.55) 사이일 때
+    //   전환도 해제도 안 되어, 이미 반대편으로 넘어갔는데도 이전 방향 최대 조향을
+    //   계속 유지한다. 실측에서 e=-0.48 인데 st=+395 가 나온 원인이었다.
+    if (latchDir != 0 && dir != latchDir && fabs(error) > LATCH_OUT) {
+      latchDir = 0; latchHighSince = 0; latchLowSince = 0;
+    }
     if (fabs(error) > LATCH_IN) {
       latchLowSince = 0;
       if (latchDir == dir) {
@@ -619,6 +685,24 @@ void runDrive() {
   // 즉시 속도가 떨어지고, 코너를 빠져나온 뒤에는 저역통과값이 천천히 가속을 허용한다.
   float slowSig = max(errLP, fabs(error));
 
+  // ---- 코너 직후 감속 유지 : 코너를 겪으면 잠시 경계 태세 (위 CORNER_ERR 주석) ----
+  if (fabs(error) > CORNER_ERR) cornerUntil = now + CORNER_HOLD_MS;
+
+  // ---- 연속 코너 감지 : 큰 오차의 부호 전환 횟수를 창 안에서 센다 ----
+  if (fabs(error) > CHIC_ERR) {
+    int sgn = (error > 0) ? 1 : -1;
+    if (prevSign != 0 && sgn != prevSign) {
+      flipTimes[flipIdx] = now;
+      flipIdx = (flipIdx + 1) % CHIC_N;
+    }
+    prevSign = sgn;
+  }
+  int recent = 0;
+  for (int i = 0; i < CHIC_N; i++)
+    if (flipTimes[i] && now - flipTimes[i] <= CHIC_WIN_MS) recent++;
+  if (recent >= CHIC_FLIPS) chicUntil = now + CHIC_HOLD_MS;
+  chicane = (now < chicUntil);
+
   // 저속 구간 해제 판정 : 최소 시간이 지났고 오차가 충분히 가라앉았으면(= 굽이 통과)
   // 복귀한다. 굽이 사이 짧은 직선에서 성급히 풀리지 않도록 errLP 를 쓴다.
   if (slowZone) {
@@ -632,7 +716,10 @@ void runDrive() {
   }
 
   int vTop = slowZone ? V_SLOW : V_MAX;
-  int base = constrain(vTop - (int)(K_SLOW * slowSig), V_MIN, vTop);
+  if (now < cornerUntil) vTop = min(vTop, V_CORNER); // 코너 직후 - 경계 태세
+  if (chicane)           vTop = min(vTop, V_CHICANE);// 연속 코너 - 더 낮게
+  int vFloor = min(V_MIN, vTop);                     // 상한이 V_MIN 보다 낮을 수 있다
+  int base = constrain(vTop - (int)(K_SLOW * slowSig), vFloor, vTop);
   lastBase = base;
 
   steerRel(steer);
@@ -895,7 +982,8 @@ void telemetry() {
   // ST_CIRCLE 까지 5개. 배열 크기가 상태 개수보다 작으면 범위를 넘는다.
   const char *s[] = { "IDLE", "RUN ", "STOP", "REC ", "CIRC" };
   Serial.printf("%s #%d%s n %.2f %.2f %.2f %.2f  e %+.3f  I %+.3f  st %+4d  v %d\n",
-                s[state], stopCount, slowZone ? "L" : " ",
+                s[state], stopCount,
+                chicane ? "Z" : (millis() < cornerUntil ? "c" : (slowZone ? "L" : " ")),
                 nrm[0], nrm[1], nrm[2], nrm[3],
                 error, integ, lastSteer, lastBase);
 }
@@ -941,6 +1029,10 @@ void handleSerial() {
       case ']': LATCH_IN = min(0.90f, LATCH_IN + 0.05f); printCfg(); break;
       case '[': LATCH_IN = max(0.05f, LATCH_IN - 0.05f); printCfg(); break;
       case 'n': LATCH_ON = !LATCH_ON; printCfg(); break;
+      case 'Y': V_CHICANE = min(V_MAX, V_CHICANE + 5); printCfg(); break;
+      case 'y': V_CHICANE = max(40, V_CHICANE - 5); printCfg(); break;
+      case 'W': V_CORNER = min(V_MAX, V_CORNER + 5); printCfg(); break;
+      case 'w': V_CORNER = max(50, V_CORNER - 5); printCfg(); break;
       case 'F': DIFF_GAIN = min(DIFF_MAX, DIFF_GAIN + 0.1f); printCfg(); break;
       case 'f': DIFF_GAIN = max(0.0f, DIFF_GAIN - 0.1f); printCfg(); break;
       case '.': steerCenter += 5; steerRel(lastSteer); saveCalib(); printCfg(); break;
@@ -981,6 +1073,10 @@ void printCfg() {
   Serial.printf("[조향래치] %s  진입 %.2f / 해제 %.2f  (현재 %s)\n",
                 LATCH_ON ? "ON" : "OFF", LATCH_IN, LATCH_OUT,
                 latchDir == 0 ? "-" : (latchDir > 0 ? "우 고정" : "좌 고정"));
+  Serial.printf("[코너직후] V_CORNER %d  유지 %dms  (오차 %.2f 초과 시 발동)\n",
+                V_CORNER, CORNER_HOLD_MS, CORNER_ERR);
+  Serial.printf("[연속코너] V_CHICANE %d  (%d회 전환/%dms 이면 발동, 현재 %s)\n",
+                V_CHICANE, CHIC_FLIPS, CHIC_WIN_MS, chicane ? "발동중" : "-");
   Serial.printf("[저속구간] V_SLOW %d, 적용 정지선 ", V_SLOW);
   for (int i = 0; SLOW_AFTER_STOP[i] != 0; i++) Serial.printf("%d ", SLOW_AFTER_STOP[i]);
   Serial.printf(" (현재 #%d %s)\n", stopCount, slowZone ? "저속중" : "-");
