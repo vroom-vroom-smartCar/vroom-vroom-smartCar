@@ -27,6 +27,7 @@
    시리얼 명령 (115200)
      g 출발   x 정지   c 재캘리브레이션(3초 좌우로 흔들기)   ? 설정출력
      +/- 최고속도   k/K Kp   d/D Kd   i/I Ki   s/S 감속게인
+     f/F 뒷바퀴차동게인   b/B 바깥보상비율(회두력 vs 평균속도 튐 트레이드오프)
      ,/. 조향 중립 트림 -5/+5us      t 텔레메트리 on/off
    BOOT 버튼 : 출발 / 정지 토글
    ========================================================================== */
@@ -198,6 +199,20 @@ float LATCH_OUT  = 0.15f;   // 래치 해제 오차
 float DIFF_GAIN = 1.0f;
 #define DIFF_MAX      1.0f
 #define INNER_MIN_FWD  90   // 안쪽 바퀴 최소 PWM (명령 속도가 더 낮으면 그쪽을 따름)
+
+/* 바깥 보상 비율 -------------------------------------------------------------
+   안쪽이 INNER_MIN_FWD 바닥에 눌려서 'v-d'만큼 못 내려가면, 그 부족분을 바깥이
+   얼마나 보상할지 정하는 비율. 0.0 = 전혀 보상 안 함(평균속도가 항상 v로 고정,
+   회두력은 최소) / 1.0 = 부족분을 바깥이 전부 보상(회두력은 최대지만, 급코너에서
+   평균속도가 v를 넘어 튀어서 밖으로 밀려나갈 수 있음 - 실측 V_MIN 100 /
+   INNER_MIN_FWD 90 기준 최대 +20 까지 튐).
+   전체 속도(v)를 더 낮추는 방식으로는 이 트레이드오프를 못 피한다 — v를 낮추면
+   floorV와의 여유폭(v-floorV)이 같이 줄어 회두력이 먼저 사라지고, v가
+   INNER_MIN_FWD 밑으로 내려가면 안쪽도 못 버티고 코너 중간에 멈춘다(V_MIN을
+   100으로 올린 이유). 그래서 v는 그대로 두고 이 비율로만 조절한다.
+   유턴급 코너를 못 돌면 올리고, 코너에서 자꾸 밖으로 튕기면 내릴 것. (B / b 키) */
+float OUTER_BOOST = 0.5f;
+#define OUTER_BOOST_MAX 1.0f
 
 /* --- 센서 가중치 -----------------------------------------------------------
    바깥(IR1/IR4)은 경계선에서 5mm, 안쪽(IR2/IR3)은 45mm 떨어져 있다.
@@ -378,13 +393,19 @@ void driveR(int v) {
 void driveRear(int v, int steerRelUs) {
   float f    = (float)steerRelUs / (float)STEER_MAX;      // -1 ~ +1
   float gain = min(DIFF_GAIN, DIFF_MAX);
-  int   d    = (int)(v * gain * fabs(f) * 0.5f);          // 절반씩 나눠 적용
-  // 안쪽 바퀴 하한은 '명령 속도'를 넘을 수 없다. 넘게 두면 저속 주행 시
-  // 하한이 명령값보다 높아져 감속 자체가 무시되고, 안쪽이 바깥보다 빨라져
-  // 차동이 거꾸로 걸린다.
+  int   d    = (int)(v * gain * fabs(f) * 0.5f);          // 절반씩 나눠 적용 (전체 차동폭)
+
+  // 안쪽 : 회두력 확보가 목적이라 바닥값(INNER_MIN_FWD)까지는 확실히 낮춘다.
   int   floorV = min(INNER_MIN_FWD, v);
-  int   inner = max(v - d, floorV);
-  int   outer = min(PWM_MAX, v + d);
+  int   inner  = max(v - d, floorV);
+
+  // 바깥 : 안쪽이 바닥에 눌려 못 내려간 부족분(shortfall)을 OUTER_BOOST 비율만큼만
+  // 보상한다. 전부 보상하면(비율 1.0) 평균속도가 v를 넘어 급코너에서 오히려
+  // 가속되고, 전혀 보상 안 하면(0.0) 회두력이 v-floorV로 제한된다. (위 OUTER_BOOST
+  // 주석 참고 — v를 낮추는 방식으로는 이 트레이드오프를 못 피한다.)
+  int   shortfall = max(0, floorV - (v - d));
+  int   outer     = min(PWM_MAX, v + d - shortfall + (int)(shortfall * OUTER_BOOST));
+
   if (steerRelUs > 0) { driveL(outer); driveR(inner); }   // 우회전 -> 우측이 안쪽
   else                { driveL(inner); driveR(outer); }   // 좌회전 -> 좌측이 안쪽
 }
@@ -943,6 +964,8 @@ void handleSerial() {
       case 'n': LATCH_ON = !LATCH_ON; printCfg(); break;
       case 'F': DIFF_GAIN = min(DIFF_MAX, DIFF_GAIN + 0.1f); printCfg(); break;
       case 'f': DIFF_GAIN = max(0.0f, DIFF_GAIN - 0.1f); printCfg(); break;
+      case 'B': OUTER_BOOST = min(OUTER_BOOST_MAX, OUTER_BOOST + 0.1f); printCfg(); break;
+      case 'b': OUTER_BOOST = max(0.0f, OUTER_BOOST - 0.1f); printCfg(); break;
       case '.': steerCenter += 5; steerRel(lastSteer); saveCalib(); printCfg(); break;
       case ',': steerCenter -= 5; steerRel(lastSteer); saveCalib(); printCfg(); break;
       case '1': startCircle(-1); break;   // 좌 최대조향 원 주행
@@ -976,8 +999,8 @@ void printCfg() {
                 V_MAX, V_MIN, KP, KD, KI, K_SLOW, K_PROG);
   Serial.printf("[조향] 중립 %d us  가동 +-%d us  뒷바퀴차동 %.2f\n",
                 steerCenter, STEER_MAX, DIFF_GAIN);
-  Serial.printf("[뒷바퀴차동] %.2f  (안쪽 최소 전진 %d - 양쪽 다 전진 유지)\n",
-                DIFF_GAIN, INNER_MIN_FWD);
+  Serial.printf("[뒷바퀴차동] %.2f  (안쪽 최소 전진 %d - 양쪽 다 전진 유지)  바깥보상 %.1f\n",
+                DIFF_GAIN, INNER_MIN_FWD, OUTER_BOOST);
   Serial.printf("[조향래치] %s  진입 %.2f / 해제 %.2f  (현재 %s)\n",
                 LATCH_ON ? "ON" : "OFF", LATCH_IN, LATCH_OUT,
                 latchDir == 0 ? "-" : (latchDir > 0 ? "우 고정" : "좌 고정"));
