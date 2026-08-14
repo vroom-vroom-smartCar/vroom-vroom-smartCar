@@ -29,6 +29,7 @@
      +/- 최고속도   k/K Kp   d/D Kd   i/I Ki   s/S 감속게인
      f/F 뒷바퀴차동게인   b/B 바깥보상비율(회두력 vs 평균속도 튐 트레이드오프)
      m 회전유지 on/off   u/U 회전유지 타임아웃 -100/+100ms   j/J 유지 중 속도
+     h/H 급조향 유지 각도 -10/+10us  (조향각을 바꾸려면 파일 상단 '조향 서보' 참고)
      ,/. 조향 중립 트림 -5/+5us      t 텔레메트리 on/off
    BOOT 버튼 : 출발 / 정지 토글
    ========================================================================== */
@@ -58,16 +59,52 @@ const int IR_PIN[4] = { 35, 34, 39, 36 };   // 좌 -> 우
 int IR_BLACK[4] = { 2095, 2133, 2034, 1920 };   // 검은 도로 위
 int IR_WHITE[4] = {   54,   51,   47,   46 };   // 흰선/밝은 표면 위
 
-/* ==================== 조향 서보 (Servo_Check 결과) ======================= */
-// 부호 규약 : +us = 우회전, -us = 좌회전
-#define STEER_CENTER_DEF 1540   // 직진 (실측)
-#define STEER_MECH_L     1120   // 좌 기계 한계 (-420)
-#define STEER_MECH_R     1960   // 우 기계 한계 (+420)
+/* ==================== 조향 서보 (Servo_Check 결과) =======================
+   부호 규약 : +us = 우회전,  -us = 좌회전
+   단위는 전부 마이크로초(us). 서보 펄스폭이며 대략 11us = 1도 다.
+
+   ┌────────────────────────────────────────────────────────────────────┐
+   │ ★ 조향 각도를 바꾸고 싶을 때 - 무엇을 바꾸느냐에 따라 고칠 곳이 다르다 │
+   └────────────────────────────────────────────────────────────────────┘
+
+   (1) 직진인데 차가 한쪽으로 쏠린다        ->  중립 트림 (steerCenter)
+       코드를 고치지 말고 주행 중 , / . 키로 5us 씩 맞춘다. NVS 에 자동 저장되어
+       다음 부팅에도 유지된다. 아예 기본값을 바꾸려면 아래 STEER_CENTER_DEF.
+
+   (2) 최대로 꺾이는 각도 자체를 바꾸고 싶다  ->  STEER_MAX
+       '최대 조향'을 쓰는 모든 곳이 이 값을 본다 (복구 탐색, 원 주행 테스트,
+       조향 래치). 올리면 회전 반경이 줄지만, STEER_MECH_L/R 를 넘기면 서보가
+       기계 한계를 계속 밀어서 탄다.
+
+   (3) 급조향(1100/0011) 유지 중의 각도만 바꾸고 싶다  ->  STEER_TURN
+       주행 중 h / H 키로도 조절된다. 기본값은 STEER_MAX 와 같다(= 최대로 꺾음).
+       코너에서 과회전하면 이것만 낮추면 되고, 다른 동작은 영향받지 않는다.
+
+   (4) 평소 주행 중 조향이 너무 세다 / 약하다  ->  KP 와 K_PROG (아래 PID 항목)
+       여기는 각도를 직접 정하는 곳이 아니다. 오차에서 계산된다.
+           조향us = KP x error x (1 + K_PROG x |error|)
+       직선에서 떨면 KP 를 내리고(k), 코너에서 덜 꺾이면 K_PROG 를 올린다(P).
+
+   (5) 실제로 몇 도까지 꺾이는지 다시 재고 싶다  ->  Servo_Check 스케치
+       기계 한계를 재측정한 뒤 STEER_MAX 를 그보다 25us 안쪽으로 잡는다.
+
+   ※ 어느 경로로 정해진 값이든 마지막엔 전부 steerRel() 한 곳을 지나간다.
+     거기서 ±STEER_MAX 로 한 번, 기계 한계로 또 한 번 잘린다. 그래서 위 값들을
+     아무리 키워도 STEER_MECH_L/R 밖으로는 절대 나가지 않는다.
+   ======================================================================= */
+#define STEER_CENTER_DEF 1540   // 직진 (실측). 주행 중엔 steerCenter 로 트림됨
+#define STEER_MECH_L     1120   // 좌 기계 한계 (-420) - 넘기면 서보가 탄다
+#define STEER_MECH_R     1960   // 우 기계 한계 (+420) - 넘기면 서보가 탄다
 // Servo_Check 재측정 결과 ±420us(약 38도)까지 간다. 이전에 ±240(22도)로 알았던 것은
 // 측정을 보수적으로 멈춘 값이었다. 가동범위가 75% 늘었고, 최소 회전반경은
 // 휠베이스/tan(36도) = 휠베이스 x 1.38 로 이전(x2.54) 대비 약 45% 줄어든다.
 // 기계 한계에 계속 힘을 주면 서보가 타므로 25us 마진을 남긴다.
-#define STEER_MAX         395   // 중립에서 좌우로 쓸 최대 us (약 36도)
+#define STEER_MAX         395   // 중립에서 좌우로 쓸 최대 us (약 36도)  <- 위 (2)
+
+// 급조향 유지 중에만 쓰는 각도. STEER_MAX 와 분리해 둔 이유는, 코너에서 과회전할 때
+// 복구/원주행 같은 다른 동작까지 같이 약해지면 곤란하기 때문이다.
+// 기본값이 STEER_MAX 라 지금은 동작이 완전히 동일하다. h / H 키로 조절.  <- 위 (3)
+int STEER_TURN = STEER_MAX;
 
 /* ========================================================================
    ▼▼▼ 튜닝 상수 — 대회장에서는 여기만 만지면 됩니다 ▼▼▼
@@ -456,13 +493,22 @@ inline void pwmW(uint8_t pin, uint8_t ch, uint32_t d) {
 #endif
 }
 
-/* ------------------------------ 조향 ------------------------------------ */
-// rel : 중립 기준 상대 us. + 우회전 / - 좌회전
+/* ------------------------------ 조향 ------------------------------------
+   조향 명령이 최종적으로 통과하는 유일한 출구다. PID, 급조향 유지, 조향 래치,
+   복구 탐색, 원 주행 - 어디서 정해진 값이든 전부 여기로 들어온다.
+   그래서 안전 클램프도 여기 한 곳에만 두면 된다 (아래 2단계).
+   각도를 어디서 고쳐야 하는지는 파일 상단 '조향 서보' 항목의 (1)~(5) 참고.
+
+   rel : 중립 기준 상대 us.  + 우회전 / - 좌회전  (0 이면 직진)               */
 void steerRel(int rel) {
+  // 1단계 : 우리가 쓰기로 한 범위로 자른다
   rel = constrain(rel, -STEER_MAX, STEER_MAX);
+  // 2단계 : 중립 트림을 더한 뒤 서보의 기계 한계로 자른다.
+  // 트림(steerCenter)이 치우쳐 있으면 한쪽은 STEER_MAX 만큼 못 꺾일 수 있다.
   int us = constrain(steerCenter + rel, STEER_MECH_L, STEER_MECH_R);
+  // us(펄스폭) -> 16bit 듀티. 서보 주기가 20000us 이므로 us/20000 을 65536 에 비례시킨다.
   pwmW(PIN_STEER, CH_SV, (uint32_t)((float)us * 65536.0f / 20000.0f + 0.5f));
-  lastSteer = rel;
+  lastSteer = rel;   // 다음 주기에 '직전 조향 유지'가 필요한 곳들이 이 값을 쓴다
 }
 
 /* ------------------------------ 구동 ------------------------------------ */
@@ -768,8 +814,9 @@ void runDrive() {
   // 안쪽 센서가 둘 다 어두운(=정지선이 아닌) 이 상황에서는 직전 조향을 유지한다.
   if (bright[0] && bright[3] && !bright[1] && !bright[2]) steer = lastSteer;
 
-  // ---- 큰 조향 유지 출력 : 해제 패턴까지 최대 조향으로 고정 ----
-  if (tholdDir != 0) steer = tholdDir * STEER_MAX;
+  // ---- 큰 조향 유지 출력 : 해제 패턴까지 조향을 고정 ----
+  // 각도는 STEER_TURN(기본 = STEER_MAX, h/H 키). 과회전하면 이 값만 낮추면 된다.
+  if (tholdDir != 0) steer = tholdDir * STEER_TURN;
 
   // ---- 조향 래치 (위 LATCH_IN 주석 참고) ----
   // 유지 중에는 건너뛴다. 둘 다 켜져 있으면 래치가 나중에 덮어써서
@@ -1171,6 +1218,8 @@ void handleSerial() {
       case 'u': THOLD_MAX_MS = max(200,  THOLD_MAX_MS - 100); printCfg(); break;
       case 'J': V_TURN = min(V_MAX, V_TURN + 5); printCfg(); break;
       case 'j': V_TURN = max(50,    V_TURN - 5); printCfg(); break;
+      case 'H': STEER_TURN = min(STEER_MAX, STEER_TURN + 10); printCfg(); break;
+      case 'h': STEER_TURN = max(50,        STEER_TURN - 10); printCfg(); break;
       case 'Y': V_CHICANE = min(V_MAX, V_CHICANE + 5); printCfg(); break;
       case 'y': V_CHICANE = max(40, V_CHICANE - 5); printCfg(); break;
       case 'W': V_CORNER = min(V_MAX, V_CORNER + 5); printCfg(); break;
@@ -1217,8 +1266,10 @@ void printCfg() {
   Serial.printf("[조향래치] %s  진입 %.2f / 해제 %.2f  (현재 %s)\n",
                 LATCH_ON ? "ON" : "OFF", LATCH_IN, LATCH_OUT,
                 latchDir == 0 ? "-" : (latchDir > 0 ? "우 고정" : "좌 고정"));
-  Serial.printf("[회전유지] %s  타임아웃 %dms  V_TURN %d  (1100->0001 / 0011->1000, 현재 %s)\n",
-                THOLD_ON ? "ON" : "OFF", THOLD_MAX_MS, V_TURN,
+  Serial.printf("[회전유지] %s  조향 %d us (약 %d도)  타임아웃 %dms  속도 %d\n",
+                THOLD_ON ? "ON" : "OFF", STEER_TURN, STEER_TURN / 11,
+                THOLD_MAX_MS, V_TURN);
+  Serial.printf("           1100->0001 / 0011->1000  (현재 %s)\n",
                 tholdDir == 0 ? "-" : (tholdDir > 0 ? "우 유지중" : "좌 유지중"));
   Serial.printf("[코너직후] V_CORNER %d  유지 %dms  (오차 %.2f 초과 시 발동)\n",
                 V_CORNER, CORNER_HOLD_MS, CORNER_ERR);
