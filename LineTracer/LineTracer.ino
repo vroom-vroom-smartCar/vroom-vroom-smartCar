@@ -29,8 +29,9 @@
      +/- 최고속도   k/K Kp   d/D Kd   i/I Ki   s/S 감속게인
      f/F 뒷바퀴차동게인   b/B 바깥보상비율(회두력 vs 평균속도 튐 트레이드오프)
      m 회전유지 on/off   u/U 회전유지 타임아웃 -100/+100ms   j/J 유지 중 속도
+     e/E 유지 중 안쪽바퀴 -5/+5   r/R 유지 중 바깥바퀴 -5/+5
      h/H 급조향 유지 각도 -10/+10us  (조향각을 바꾸려면 파일 상단 '조향 서보' 참고)
-     ,/. 조향 중립 트림 -5/+5us      z/Z 좌우 모터 밸런스 (Z=왼쪽 강화)
+     ,/. 조향 중립 트림 -5/+5us      z/Z 왼쪽 모터 배율   a/A 오른쪽 모터 배율
      t 텔레메트리 on/off
    BOOT 버튼 : 출발 / 정지 토글
    ========================================================================== */
@@ -73,9 +74,9 @@ int IR_WHITE[4] = {   54,   51,   47,   46 };   // 흰선/밝은 표면 위
              x 로 세우면 서보가 중립으로 간다. 그때 앞바퀴가 차체와 나란한지
              눈으로 본다. 틀어져 있으면 주행 중 , / . 키로 5us 씩 맞춘다.
              NVS 에 자동 저장된다. 기본값을 바꾸려면 아래 STEER_CENTER_DEF.
-       (1-b) 좌우 모터 속도가 다르다  ->  MOTOR_BAL_K ('모터 밸런스' 항목, Z / z 키)
+       (1-b) 좌우 모터 속도가 다르다  ->  MOTOR_GAIN_L / MOTOR_GAIN_R ('모터 밸런스' 항목, Z/z & A/a 키)
              앞바퀴는 똑바른데 휜다면 이쪽이다. 조향 트림으로 덮으면 안 된다.
-             이유는 MOTOR_BAL_K 선언부 주석 참고.
+             이유는 MOTOR_GAIN_L 선언부 주석 참고.
 
    (2) 최대로 꺾이는 각도 자체를 바꾸고 싶다  ->  STEER_MAX
        '최대 조향'을 쓰는 모든 곳이 이 값을 본다 (복구 탐색, 원 주행 테스트,
@@ -305,6 +306,30 @@ bool THOLD_ON      = true;   // m 키로 토글 (A/B 비교용)
 #define THOLD_IN_MS   20     // 진입 패턴이 이만큼 지속돼야 발동 (노이즈 배제)
 int  THOLD_MAX_MS  = 1200;   // 안전장치 : 이 시간을 넘으면 강제 해제 (u/U 키)
 int  V_TURN        = 90;     // 유지 중 속도 상한 (j/J 키)
+
+/* 유지 중 좌우 바퀴 출력 (요구사항 2-5 : "안쪽은 아주 작은 속도 또는 멈춤,
+   바깥은 큰 힘으로")
+   유지 중에는 driveRear() 의 비례 차동 계산을 건너뛰고 이 두 값을 그대로 쓴다.
+
+   ★ 왜 DIFF_GAIN / INNER_MIN_FWD 를 안 건드리는가
+     그 둘은 전역이라 일반 코너링까지 같이 바뀐다. 일반 코너링은 이미 검증된
+     동작이라 그대로 두고, 급조향 구간만 분리해서 실험할 수 있게 값을 따로 뒀다.
+
+   ★ 참고 - 기존 계산으로는 안쪽이 90 밑으로 못 내려갔다
+       d      = v x DIFF_GAIN x |f| x 0.5 = 90 x 0.5 x 1.0 x 0.5 = 22
+       inner  = max(90 - 22, INNER_MIN_FWD 90)                    = 90
+     바닥값(INNER_MIN_FWD)이 아니라 차동폭(d=22)이 한계였다. 그래서 바닥값만
+     낮춰서는 68까지밖에 안 내려간다. 직접 지정으로 그 제약을 없앤다.
+
+   ★ 주의 - 좌우 모터 배율이 뒤에 곱해진다
+     안쪽 60 이면 실제 PWM 은 우회전 시 60 x 0.80 = 48, 좌회전 시 60 x 1.20 = 72.
+     실효 속도는 둘 다 60 이라 의도대로지만, 오른쪽 모터에 48 이 들어간다.
+     [:242] 의 "한쪽을 제동하면 노면 저항으로 차가 못 나간다" 가 여기서 나올 수
+     있다. 우회전에서 먼저 멈칫하면 TURN_INNER 를 올릴 것.
+
+   ※ V_TURN 은 유지 중 base 를 누르지만, 실제 바퀴 출력은 아래 두 값이 정한다.  */
+int  TURN_INNER    = 40;     // 안쪽 바퀴 (e/E 키, 0 = 정지)
+int  TURN_OUTER    = 100;    // 바깥 바퀴 (r/R 키)
 /* V_TURN 을 따로 두는 이유 : 유지 중 0000 구간에서는 error 가 0 이라 errLP 가
    τ약 417ms 로 떨어진다. 그러면 최대 조향으로 꺾은 채 속도가 다시 올라간다.
    지금 상수 조합에서는 cornerUntil(진입 시 +1800ms)이 살아 있어 vTop 이 95 로
@@ -382,22 +407,36 @@ float OUTER_BOOST = 0.5f;
        그래도 비율 쪽이 견고하고, 나중에 V_MAX 를 올리거나 내려도 보정을 다시
        잡을 필요가 없다.
 
-   ★ 평균을 보존한다
-     (1+k) 와 (1-k) 를 대칭으로 걸어서 좌우 평균이 v 그대로다. 그래서
-     V_MAX / V_MIN / INNER_MIN_FWD / V_TURN 같은 기존 튜닝값을 다시 맞출 필요가 없다.
-     한쪽만 x0.8, 다른 쪽만 x0.6 처럼 주면 평균이 0.7v 로 떨어져 전체가 30% 느려지고
-     코너에서 토크가 모자라 멈춘다.
+   ★ 좌우를 독립된 배율로 둔다 (대칭으로 묶지 않는다)
+     한때 (1+k) / (1-k) 로 묶어서 평균을 보존했지만, 왼쪽을 더 키우려면 오른쪽이
+     반드시 같은 만큼 내려가는 게 문제였다. k=0.45 면 오른쪽이 0.55x 인데,
+     V_MIN 90 에서 실제 PWM 이 49 라 모터가 부하를 이기고 돌기 어렵다.
+     왼쪽 보정을 키울수록 오른쪽이 먼저 죽어버린다.
 
-   ★ 부호와 조절
-     양수 = 왼쪽을 올리고 오른쪽을 내린다 (왼쪽이 느릴 때 쓴다).
-     Z / z 키로 0.01 씩 조절하고 NVS 에 자동 저장된다.
+     그래서 두 배율을 따로 둔다. 예를 들어 왼 1.7 / 오 0.9 처럼, 오른쪽을 살려둔 채
+     왼쪽만 크게 올릴 수 있다.
+
+   ★ 평균이 1.0 이 아니어도 된다 - 다만 알고 쓸 것
+     왼 1.7 / 오 0.7 이면 평균이 x1.2 라 차가 20% 빨라진다. V_MAX 120 이 실제로는
+     평균 144 가 되는 셈이라 표시값과 체감이 어긋난다. 나쁜 건 아니고, ? 출력에
+     실제 평균 배율을 같이 찍어두었으니 확인하면서 쓰면 된다.
+     평균을 그대로 두고 싶으면 두 배율의 합이 2.0 이 되게 잡는다 (예: 1.3 / 0.7).
+
+   ★ PWM 천장 주의
+     배율을 곱한 뒤 255 를 넘으면 잘린다. 잘리는 순간 의도한 좌우 비율이 조용히
+     무너진다. V_MAX x 배율이 255 를 넘으면 ? 출력에 경고가 뜬다.
+
+   ★ 조절
+     Z / z  왼쪽 배율 +- 0.02      A / a  오른쪽 배율 +- 0.02
+     둘 다 NVS 에 자동 저장된다.
 
    ※ 소프트웨어로 덮기 전에 확인할 것 - 좌우 모터를 서로 바꿔 꽂았을 때 증상이
      반대로 뒤집히면 모터/기어박스 문제가 맞다. 그대로 왼쪽이 느리면 드라이버
      채널이나 배선 쪽이므로 하드웨어를 고치는 편이 낫다. 접촉 불량이면 주행 중에
      보정량 자체가 변한다.                                                     */
-float MOTOR_BAL_K = 0.20f;      // 실측 : 왼쪽이 느려 왼 x1.20 / 오 x0.80
-#define MOTOR_BAL_K_MAX 0.40f   // Z/z 로 갈 수 있는 상한
+float MOTOR_GAIN_L = 1.75f;     // 왼쪽 배율 (Z/z 키). 실측 : 왼쪽 모터가 약함
+float MOTOR_GAIN_R = 0.75f;     // 오른쪽 배율 (A/a 키)
+#define MOTOR_GAIN_MAX 2.0f
 
 /* --- 표면 판정 임계 (정규화 0.0=검정 ~ 1.0=흰색) ------------------------- */
 #define TH_BRIGHT   0.70f
@@ -560,7 +599,7 @@ void steerRel(int rel) {
 }
 
 /* ------------------------------ 구동 ------------------------------------
-   ★ 좌우 모터 밸런스 (MOTOR_BAL_K) - 파일 상단 선언부 주석 참고
+   ★ 좌우 모터 배율 (MOTOR_GAIN_L / MOTOR_GAIN_R) - 파일 상단 선언부 주석 참고
      같은 PWM 을 줘도 실제 속도가 다른 것을 여기서 보정한다. 차동(driveRear)이
      다 계산된 뒤 실제 PWM 을 쓰기 직전에 걸리므로, 상위 로직은 전부
      '좌우 대칭인 차'를 다루게 된다.
@@ -569,7 +608,7 @@ void driveL(int v) {
   int d = abs(v);
   if (d > 0) {
     d = map(d, 1, PWM_MAX, PWM_DEADZONE_L, PWM_MAX);   // 데드존 보정
-    d = (int)(d * (1.0f + MOTOR_BAL_K) + 0.5f);        // 밸런스 : 왼쪽은 비율만큼 올린다
+    d = (int)(d * MOTOR_GAIN_L + 0.5f);                // 밸런스 : 왼쪽 배율
   }
   d = constrain(d, 0, PWM_MAX);
   pwmW(PIN_L_IN1, CH_L1, v < 0 ? d : 0);
@@ -579,7 +618,7 @@ void driveR(int v) {
   int d = abs(v);
   if (d > 0) {
     d = map(d, 1, PWM_MAX, PWM_DEADZONE_R, PWM_MAX);
-    d = (int)(d * (1.0f - MOTOR_BAL_K) + 0.5f);        // 밸런스 : 오른쪽은 비율만큼 내린다
+    d = (int)(d * MOTOR_GAIN_R + 0.5f);                // 밸런스 : 오른쪽 배율
   }
   d = constrain(d, 0, PWM_MAX);
   pwmW(PIN_R_IN1, CH_R1, v < 0 ? d : 0);
@@ -589,20 +628,30 @@ void driveR(int v) {
 // 좌우 뒷바퀴 구동. 바깥은 올리고 안쪽은 내려 회두 모멘트를 만든다.
 // 안쪽도 반드시 전진을 유지한다 (이 트랙은 양쪽 다 밀어야 차가 움직임).
 void driveRear(int v, int steerRelUs) {
-  float f    = (float)steerRelUs / (float)STEER_MAX;      // -1 ~ +1
-  float gain = min(DIFF_GAIN, DIFF_MAX);
-  int   d    = (int)(v * gain * fabs(f) * 0.5f);          // 절반씩 나눠 적용 (전체 차동폭)
+  int inner, outer;
 
-  // 안쪽 : 회두력 확보가 목적이라 바닥값(INNER_MIN_FWD)까지는 확실히 낮춘다.
-  int   floorV = min(INNER_MIN_FWD, v);
-  int   inner  = max(v - d, floorV);
+  // ---- 급조향 유지 중 : 비례 차동을 건너뛰고 직접 지정 (위 TURN_INNER 주석) ----
+  // 일반 코너링(DIFF_GAIN / INNER_MIN_FWD)은 검증된 그대로 두기 위해 분리했다.
+  // tholdDir 은 ST_RUN 밖으로 나갈 때 반드시 0 으로 지워진다 (복구/원주행 오적용 방지).
+  if (tholdDir != 0) {
+    inner = TURN_INNER;
+    outer = TURN_OUTER;
+  } else {
+    float f    = (float)steerRelUs / (float)STEER_MAX;      // -1 ~ +1
+    float gain = min(DIFF_GAIN, DIFF_MAX);
+    int   d    = (int)(v * gain * fabs(f) * 0.5f);          // 절반씩 나눠 적용 (전체 차동폭)
 
-  // 바깥 : 안쪽이 바닥에 눌려 못 내려간 부족분(shortfall)을 OUTER_BOOST 비율만큼만
-  // 보상한다. 전부 보상하면(비율 1.0) 평균속도가 v를 넘어 급코너에서 오히려
-  // 가속되고, 전혀 보상 안 하면(0.0) 회두력이 v-floorV로 제한된다. (위 OUTER_BOOST
-  // 주석 참고 — v를 낮추는 방식으로는 이 트레이드오프를 못 피한다.)
-  int   shortfall = max(0, floorV - (v - d));
-  int   outer     = min(PWM_MAX, v + d - shortfall + (int)(shortfall * OUTER_BOOST));
+    // 안쪽 : 회두력 확보가 목적이라 바닥값(INNER_MIN_FWD)까지는 확실히 낮춘다.
+    int   floorV = min(INNER_MIN_FWD, v);
+    inner = max(v - d, floorV);
+
+    // 바깥 : 안쪽이 바닥에 눌려 못 내려간 부족분(shortfall)을 OUTER_BOOST 비율만큼만
+    // 보상한다. 전부 보상하면(비율 1.0) 평균속도가 v를 넘어 급코너에서 오히려
+    // 가속되고, 전혀 보상 안 하면(0.0) 회두력이 v-floorV로 제한된다. (위 OUTER_BOOST
+    // 주석 참고 — v를 낮추는 방식으로는 이 트레이드오프를 못 피한다.)
+    int   shortfall = max(0, floorV - (v - d));
+    outer = min(PWM_MAX, v + d - shortfall + (int)(shortfall * OUTER_BOOST));
+  }
 
   if (steerRelUs > 0) { driveL(outer); driveR(inner); }   // 우회전 -> 우측이 안쪽
   else                { driveL(inner); driveR(outer); }   // 좌회전 -> 좌측이 안쪽
@@ -1030,6 +1079,9 @@ void enterRecover() {
   state       = ST_RECOVER;
   recPhase    = 0;
   recPhaseEnd = millis() + REV_MS;
+  // 복구 중에도 driveRear 를 쓰므로, 유지 상태가 남아 있으면 TURN_INNER/OUTER 가
+  // 잘못 적용된다. 여기서 지운다. (원 주행 테스트도 같은 이유로 지운다)
+  tholdDir = 0; tholdSince = 0;
   Serial.printf(">> 코스 이탈 - 복구 (마지막 %s)\n",
                 lastDir > 0 ? "좌측밀림" : "우측밀림");
 }
@@ -1076,6 +1128,7 @@ void startCircle(int dir) {
   circleDir = dir;
   circleEnd = millis() + CIRCLE_MS;
   state     = ST_CIRCLE;
+  tholdDir  = 0; tholdSince = 0;   // 유지 상태가 남아 원 주행 출력을 덮지 않게
   Serial.printf("\n>> 원 주행 테스트 (%s 최대조향, %d초)\n",
                 dir > 0 ? "우" : "좌", CIRCLE_MS / 1000);
   Serial.println(F("   차가 그린 원의 '지름'을 자로 재세요."));
@@ -1199,7 +1252,8 @@ void saveCalib() {
   prefs.putBytes("wht2", IR_WHITE, sizeof(IR_WHITE));
   prefs.putInt("trim", steerCenter);
   // 키 이름의 k = 비율 방식. 구버전 오프셋 값(정수 "mbal")이 남아 있어도 읽지 않는다.
-  prefs.putFloat("mbalk", MOTOR_BAL_K);
+  prefs.putFloat("mgl", MOTOR_GAIN_L);
+  prefs.putFloat("mgr", MOTOR_GAIN_R);
   prefs.end();
 }
 
@@ -1211,7 +1265,8 @@ void loadCalib() {
     Serial.println(F("(저장된 캘리브레이션 값 로드)"));
   }
   if (prefs.isKey("trim")) steerCenter = prefs.getInt("trim", STEER_CENTER_DEF);
-  if (prefs.isKey("mbalk")) MOTOR_BAL_K = prefs.getFloat("mbalk", 0.0f);
+  if (prefs.isKey("mgl")) MOTOR_GAIN_L = prefs.getFloat("mgl", 1.0f);
+  if (prefs.isKey("mgr")) MOTOR_GAIN_R = prefs.getFloat("mgr", 1.0f);
   prefs.end();
 }
 
@@ -1279,6 +1334,11 @@ void handleSerial() {
       case 'u': THOLD_MAX_MS = max(200,  THOLD_MAX_MS - 100); printCfg(); break;
       case 'J': V_TURN = min(V_MAX, V_TURN + 5); printCfg(); break;
       case 'j': V_TURN = max(50,    V_TURN - 5); printCfg(); break;
+      // 급조향 유지 중 좌우 바퀴 출력. e/E 안쪽, r/R 바깥
+      case 'E': TURN_INNER = min(PWM_MAX, TURN_INNER + 5); printCfg(); break;
+      case 'e': TURN_INNER = max(0,       TURN_INNER - 5); printCfg(); break;
+      case 'R': TURN_OUTER = min(PWM_MAX, TURN_OUTER + 5); printCfg(); break;
+      case 'r': TURN_OUTER = max(0,       TURN_OUTER - 5); printCfg(); break;
       case 'H': STEER_TURN = min(STEER_MAX, STEER_TURN + 10); printCfg(); break;
       case 'h': STEER_TURN = max(50,        STEER_TURN - 10); printCfg(); break;
       case 'Y': V_CHICANE = min(V_MAX, V_CHICANE + 5); printCfg(); break;
@@ -1291,9 +1351,11 @@ void handleSerial() {
       case 'b': OUTER_BOOST = max(0.0f, OUTER_BOOST - 0.1f); printCfg(); break;
       case '.': steerCenter += 5; steerRel(lastSteer); saveCalib(); printCfg(); break;
       case ',': steerCenter -= 5; steerRel(lastSteer); saveCalib(); printCfg(); break;
-      // 좌우 모터 밸런스. Z = 왼쪽 강화(왼쪽이 느릴 때), z = 오른쪽 강화
-      case 'Z': MOTOR_BAL_K = min( MOTOR_BAL_K_MAX, MOTOR_BAL_K + 0.01f); saveCalib(); printCfg(); break;
-      case 'z': MOTOR_BAL_K = max(-MOTOR_BAL_K_MAX, MOTOR_BAL_K - 0.01f); saveCalib(); printCfg(); break;
+      // 좌우 모터 배율. Z/z = 왼쪽, A/a = 오른쪽. 서로 독립이다.
+      case 'Z': MOTOR_GAIN_L = min(MOTOR_GAIN_MAX, MOTOR_GAIN_L + 0.02f); saveCalib(); printCfg(); break;
+      case 'z': MOTOR_GAIN_L = max(0.0f,           MOTOR_GAIN_L - 0.02f); saveCalib(); printCfg(); break;
+      case 'A': MOTOR_GAIN_R = min(MOTOR_GAIN_MAX, MOTOR_GAIN_R + 0.02f); saveCalib(); printCfg(); break;
+      case 'a': MOTOR_GAIN_R = max(0.0f,           MOTOR_GAIN_R - 0.02f); saveCalib(); printCfg(); break;
       case '1': startCircle(-1); break;   // 좌 최대조향 원 주행
       case '2': startCircle(+1); break;   // 우 최대조향 원 주행
       case 'L': telem = false; dumpLog(); break;
@@ -1325,12 +1387,12 @@ void printCfg() {
                 V_MAX, V_MIN, KP, KD, KI, K_SLOW, K_PROG);
   Serial.printf("[조향] 중립 %d us  가동 +-%d us  뒷바퀴차동 %.2f\n",
                 steerCenter, STEER_MAX, DIFF_GAIN);
-  Serial.printf("[모터밸런스] k %+.2f (상한 %.2f)  좌 x%.2f / 우 x%.2f   v%d 이면 %d / %d  %s\n",
-                MOTOR_BAL_K, MOTOR_BAL_K_MAX,
-                1.0f + MOTOR_BAL_K, 1.0f - MOTOR_BAL_K, V_MAX,
-                (int)(V_MAX * (1.0f + MOTOR_BAL_K) + 0.5f),
-                (int)(V_MAX * (1.0f - MOTOR_BAL_K) + 0.5f),
-                MOTOR_BAL_K == 0 ? "-" : (MOTOR_BAL_K > 0 ? "왼쪽 강화" : "오른쪽 강화"));
+  int pwmL = (int)(V_MAX * MOTOR_GAIN_L + 0.5f);
+  int pwmR = (int)(V_MAX * MOTOR_GAIN_R + 0.5f);
+  Serial.printf("[모터배율] 왼 x%.2f (Z/z) / 오 x%.2f (A/a)   평균 x%.2f   v%d 이면 %d / %d%s\n",
+                MOTOR_GAIN_L, MOTOR_GAIN_R, (MOTOR_GAIN_L + MOTOR_GAIN_R) * 0.5f,
+                V_MAX, pwmL, pwmR,
+                (pwmL > PWM_MAX || pwmR > PWM_MAX) ? "   !! 255 초과 - 비율이 잘림" : "");
   Serial.printf("[뒷바퀴차동] %.2f  (안쪽 최소 전진 %d - 양쪽 다 전진 유지)  바깥보상 %.1f\n",
                 DIFF_GAIN, INNER_MIN_FWD, OUTER_BOOST);
   Serial.printf("[조향래치] %s  진입 %.2f / 해제 %.2f  (현재 %s)\n",
@@ -1341,6 +1403,8 @@ void printCfg() {
                 THOLD_MAX_MS, V_TURN);
   Serial.printf("           1100->0001 / 0011->1000  (현재 %s)\n",
                 tholdDir == 0 ? "-" : (tholdDir > 0 ? "우 유지중" : "좌 유지중"));
+  Serial.printf("           유지 중 바퀴 : 안쪽 %d (e/E) / 바깥 %d (r/R)  <- 비례차동 대신 직접 지정\n",
+                TURN_INNER, TURN_OUTER);
   Serial.printf("[코너직후] V_CORNER %d  유지 %dms  (오차 %.2f 초과 시 발동)\n",
                 V_CORNER, CORNER_HOLD_MS, CORNER_ERR);
   Serial.printf("[연속코너] V_CHICANE %d  (%d회 전환/%dms 이면 발동, 현재 %s)\n",
