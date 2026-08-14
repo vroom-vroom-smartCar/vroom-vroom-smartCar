@@ -28,6 +28,7 @@
      g 출발   x 정지   c 재캘리브레이션(3초 좌우로 흔들기)   ? 설정출력
      +/- 최고속도   k/K Kp   d/D Kd   i/I Ki   s/S 감속게인
      f/F 뒷바퀴차동게인   b/B 바깥보상비율(회두력 vs 평균속도 튐 트레이드오프)
+     m 회전유지 on/off   u/U 회전유지 타임아웃 -100/+100ms   j/J 유지 중 속도
      ,/. 조향 중립 트림 -5/+5us      t 텔레메트리 on/off
    BOOT 버튼 : 출발 / 정지 토글
    ========================================================================== */
@@ -233,6 +234,40 @@ float LATCH_OUT  = 0.15f;   // 래치 해제 오차
 #define LATCH_IN_MS    30   // 진입 지속 조건
 #define LATCH_OUT_MS  120   // 해제 지속 조건
 
+/* --- 큰 조향 유지 (회전 2단계) ----------------------------------------------
+   요구 알고리즘 (좌우 대칭)
+       우회전 : 1100 -> 큰 조향 우, 정확히 0001 이 될 때까지 유지 (1110 은 무시)
+       좌회전 : 0011 -> 큰 조향 좌, 정확히 1000 이 될 때까지 유지 (0111 은 무시)
+
+   ★ 진입 패턴이 1100 이라 직선에서 오검출되지 않는다
+     안쪽 센서(IR2/IR3)는 경계선에서 45mm 떨어져 있어 정상 주행 중엔 절대 밝아지지
+     않는다([:15] 참고). 즉 bright[1] 이 걸렸다는 것 자체가 이미 45mm 이상 밀렸다는
+     뜻이고, 이건 직선에서 나올 수 없는 신호다. 바깥 센서 하나(1000)로 진입을
+     판정하면 직선 스침과 구별이 안 되지만, 1100 은 그 문제가 없다.
+
+   ★ 해제를 0000 이 아니라 반대쪽 바깥(0001)으로 잡는 이유
+     우회전 중 센서는 1100 -> 0000 -> 0001 순서로 지나간다. 0000 에서 풀면
+     코너 중간에 조향이 중립으로 돌아가 다시 밀리고, 그러면 또 1100 이 되는
+     진동에 빠진다([:202] 래치 주석의 그 현상). 0000 을 통과해서 반대쪽 경계선에
+     닿을 때까지 최대 조향을 유지해야 90도 코너를 돌아 나온다.
+     즉 이 유지는 '의도적인 오버슈트'다.
+
+   ★ 그래서 타임아웃이 선택이 아니라 필수다
+     완만한 코너에서는 0001 에 도달하기 전에 이미 코스를 벗어나 있을 수 있다.
+     THOLD_MAX_MS 는 90도를 도는 데 걸리는 실제 시간(2 키 원 주행 테스트로 측정)의
+     1.5~2배로 잡는다. 아래 값은 아직 추측이다.
+     ※ 해제 사유를 시리얼에 찍는다. '타임아웃' 해제가 잦으면 값이 아니라
+       로직이 잘못된 것이므로, 값을 늘리지 말고 원인을 볼 것.                    */
+bool THOLD_ON      = true;   // m 키로 토글 (A/B 비교용)
+#define THOLD_IN_MS   20     // 진입 패턴이 이만큼 지속돼야 발동 (노이즈 배제)
+int  THOLD_MAX_MS  = 1200;   // 안전장치 : 이 시간을 넘으면 강제 해제 (u/U 키)
+int  V_TURN        = 90;     // 유지 중 속도 상한 (j/J 키)
+/* V_TURN 을 따로 두는 이유 : 유지 중 0000 구간에서는 error 가 0 이라 errLP 가
+   τ약 417ms 로 떨어진다. 그러면 최대 조향으로 꺾은 채 속도가 다시 올라간다.
+   지금 상수 조합에서는 cornerUntil(진입 시 +1800ms)이 살아 있어 vTop 이 95 로
+   눌리므로 우연히 문제가 안 되지만, CORNER_HOLD_MS 를 줄이거나 유지가 길어지면
+   곧바로 드러난다. 상수 조합에 기대지 말고 유지 중에는 명시적으로 누른다.      */
+
 /* --- 뒷바퀴 차동 보조 -------------------------------------------------------
    조향량에 비례해 바깥 바퀴는 올리고 안쪽 바퀴는 내려 회두 모멘트를 만든다.
        바깥 = v + v*DIFF_GAIN*|조향비율|/2
@@ -378,6 +413,9 @@ uint32_t cornerUntil = 0;   // 코너 직후 감속 유지 종료 시각
 int      latchDir      = 0;    // 조향 래치 : 0 없음, +1 우, -1 좌
 uint32_t latchHighSince = 0;   // 진입 조건 지속 시작 시각
 uint32_t latchLowSince  = 0;   // 해제 조건 지속 시작 시각
+int      tholdDir       = 0;   // 큰 조향 유지 : 0 없음, +1 우, -1 좌
+uint32_t tholdSince     = 0;   // 진입 패턴(1100/0011) 지속 시작 시각
+uint32_t tholdStart     = 0;   // 유지 시작 시각 (경과 표시 / 타임아웃)
 bool     stoplineArmed    = true;   // 재출발 후 그 선을 벗어나야 다시 무장된다
 uint32_t innerBrightSince = 0;
 uint32_t allBrightSince   = 0;
@@ -478,6 +516,7 @@ void motorsBrake() {
 void resetControl() {
   prevError = 0; integ = 0; errLP = 0;
   latchDir = 0; latchHighSince = 0; latchLowSince = 0;
+  tholdDir = 0; tholdSince = 0; tholdStart = 0;
   for (int i = 0; i < CHIC_N; i++) flipTimes[i] = 0;
   flipIdx = 0; prevSign = 0; chicane = false; chicUntil = 0; cornerUntil = 0; dErrF = 0;
 }
@@ -504,6 +543,32 @@ void readSensors() {
 bool allBright()   { return bright[0] && bright[1] && bright[2] && bright[3]; }
 bool anyDark()     { return !bright[0] || !bright[1] || !bright[2] || !bright[3]; }
 bool innerBright() { return bright[1] && bright[2]; }
+
+/* ---- 회전 2단계 패턴 판정 (좌우 대칭, 전부 '정확히 그 패턴') ----
+   dir : +1 우회전, -1 좌회전                                                  */
+
+// 진입 : 같은 쪽 바깥+안쪽만 밝음.  1 1 0 0 = 우 / 0 0 1 1 = 좌
+int turnEntryDir() {
+  if ( bright[0] &&  bright[1] && !bright[2] && !bright[3]) return +1;
+  if (!bright[0] && !bright[1] &&  bright[2] &&  bright[3]) return -1;
+  return 0;
+}
+// 해제 : 반대쪽 바깥 하나만 밝음.  우 -> 0 0 0 1 / 좌 -> 1 0 0 0
+// 요구사항대로 '정확히' 이 패턴일 때만 해제한다. 0011 이나 0111 로 건너뛰면
+// 해제되지 않고 THOLD_MAX_MS 타임아웃으로 빠진다 - 그래서 해제 사유를 로그로 남긴다.
+bool turnExitPattern(int dir) {
+  if (dir > 0) return !bright[0] && !bright[1] && !bright[2] &&  bright[3];   // 0 0 0 1
+  if (dir < 0) return  bright[0] && !bright[1] && !bright[2] && !bright[3];   // 1 0 0 0
+  return false;
+}
+// 무시 : 진입 쪽 3개가 밝음.  우 -> 1 1 1 0 / 좌 -> 0 1 1 1
+// 이 패턴은 innerBright() 를 만족해서 정지선 분기로 새어 들어간다. 유지 중에는
+// 그 분기를 건너뛰어 '무시하고 계속 회전'이 되게 한다.
+bool turnIgnorePattern(int dir) {
+  if (dir > 0) return  bright[0] && bright[1] && bright[2] && !bright[3];     // 1 1 1 0
+  if (dir < 0) return !bright[0] && bright[1] && bright[2] &&  bright[3];     // 0 1 1 1
+  return false;
+}
 
 // 안쪽 쌍(IR2/IR3)이 밝아진 시각차 (ms). 정지선이면 작고, 이탈이면 매우 크다.
 uint32_t innerSkew() {
@@ -618,7 +683,11 @@ void runDrive() {
   }
 
   // ---- 정지선 감지 : 안쪽 쌍(IR2/IR3) 동시 밝음이 게이트 ----
-  if (innerBright()) {
+  // 단, 큰 조향 유지 중의 1110 / 0111 은 규정상 '무시'다. 코너를 도는 중에 안쪽
+  // 센서가 스치는 것이지 정지선이 아니다. 이 두 패턴만 예외로 두고, 0110 이나
+  // 1111 같은 진짜 정지선 신호는 유지 중에도 그대로 검사한다 (정지선을 놓치면 안 됨).
+  bool turnIgnore = (tholdDir != 0) && turnIgnorePattern(tholdDir);
+  if (innerBright() && !turnIgnore) {
     if (innerBrightSince == 0) {
       innerBrightSince = now;
       errBeforeBright  = prevError;
@@ -637,6 +706,43 @@ void runDrive() {
   innerBrightSince = 0;
   stoplineArmed    = true;      // 안쪽이 어두워짐 = 직전 정지선을 벗어남 -> 재무장
 
+  // ---- 큰 조향 유지 상태 갱신 (회전 2단계, 위 THOLD_ON 주석 참고) ----
+  // 여기서는 상태만 갱신한다. 실제 조향/속도 덮어쓰기는 아래에서 한다.
+  if (THOLD_ON) {
+    if (tholdDir == 0) {
+      int det = turnEntryDir();                       // 1100 / 0011
+      if (det != 0) {
+        if (tholdSince == 0) tholdSince = now;
+        else if (now - tholdSince >= THOLD_IN_MS) {
+          tholdDir   = det;
+          tholdStart = now;
+          tholdSince = 0;
+          integ      = 0.0f;    // 진입 전 적분이 반대로 밀지 않게 비우고 시작
+          Serial.printf(">> 회전 유지 진입 (%s)\n", det > 0 ? "우" : "좌");
+        }
+      } else {
+        tholdSince = 0;
+      }
+    } else {
+      int opp = turnEntryDir();
+      if (turnExitPattern(tholdDir)) {                // (1) 정확히 0001 / 1000
+        Serial.printf(">> 회전 유지 해제 (%s 완료, %lums)\n",
+                      tholdDir > 0 ? "우" : "좌", (unsigned long)(now - tholdStart));
+        tholdDir = 0; integ = 0.0f;
+      } else if (opp != 0 && opp != tholdDir) {       // (2) 반대 진입 패턴 - 연속 코너
+        Serial.printf(">> 회전 유지 전환 (%s -> %s)\n",
+                      tholdDir > 0 ? "우" : "좌", opp > 0 ? "우" : "좌");
+        tholdDir = opp; tholdStart = now; integ = 0.0f;
+      } else if (now - tholdStart >= (uint32_t)THOLD_MAX_MS) {   // (3) 타임아웃
+        Serial.printf("!! 회전 유지 해제 (타임아웃 %dms) - 0001 을 못 봄\n",
+                      THOLD_MAX_MS);
+        tholdDir = 0; integ = 0.0f;
+      }
+    }
+  } else {
+    tholdDir = 0; tholdSince = 0;
+  }
+
   // ---- PID -> 조향 us ----
   float dErr = error - prevError;
   dErrF = dErrF * (1.0f - DERR_LP) + dErr * DERR_LP;   // 노이즈 스파이크 제거
@@ -647,7 +753,9 @@ void runDrive() {
   if (error * prevError < 0.0f) integ = 0.0f;
 
   integ *= I_LEAK;
-  if (fabs(error) > I_BAND) integ += error * I_RATE / LOOP_HZ;
+  // 유지 중에는 조향이 고정값으로 덮어써지므로 적분을 멈춘다. 계속 쌓으면
+  // 해제 순간 KI*I_MAX = 66us 가 한꺼번에 튀어나온다. 누설은 그대로 둔다.
+  if (tholdDir == 0 && fabs(error) > I_BAND) integ += error * I_RATE / LOOP_HZ;
   integ = constrain(integ, -I_MAX, I_MAX);
 
   // 비례항을 누진적으로 (위 K_PROG 주석 참고)
@@ -660,8 +768,13 @@ void runDrive() {
   // 안쪽 센서가 둘 다 어두운(=정지선이 아닌) 이 상황에서는 직전 조향을 유지한다.
   if (bright[0] && bright[3] && !bright[1] && !bright[2]) steer = lastSteer;
 
+  // ---- 큰 조향 유지 출력 : 해제 패턴까지 최대 조향으로 고정 ----
+  if (tholdDir != 0) steer = tholdDir * STEER_MAX;
+
   // ---- 조향 래치 (위 LATCH_IN 주석 참고) ----
-  if (LATCH_ON) {
+  // 유지 중에는 건너뛴다. 둘 다 켜져 있으면 래치가 나중에 덮어써서
+  // 해제 시점이 규정(0001)이 아니라 래치 기준(|error|<0.15)이 되어버린다.
+  if (LATCH_ON && tholdDir == 0) {
     int dir = (error > 0) ? 1 : -1;
     // ★ 오차 부호가 래치 방향과 반대가 되면 즉시 해제한다.
     //   이 처리가 없으면 |error| 가 LATCH_OUT(0.15)~LATCH_IN(0.55) 사이일 때
@@ -739,6 +852,7 @@ void runDrive() {
   int vTop = slowZone ? V_SLOW : V_MAX;
   if (now < cornerUntil) vTop = min(vTop, V_CORNER); // 코너 직후 - 경계 태세
   if (chicane)           vTop = min(vTop, V_CHICANE);// 연속 코너 - 더 낮게
+  if (tholdDir != 0)     vTop = min(vTop, V_TURN);   // 유지 중 - 0000 구간 가속 방지
   int vFloor = min(V_MIN, vTop);                     // 상한이 V_MIN 보다 낮을 수 있다
   int base = constrain(vTop - (int)(K_SLOW * slowSig), vFloor, vTop);
   lastBase = base;
@@ -1002,9 +1116,11 @@ void telemetry() {
 
   // ST_CIRCLE 까지 5개. 배열 크기가 상태 개수보다 작으면 범위를 넘는다.
   const char *s[] = { "IDLE", "RUN ", "STOP", "REC ", "CIRC" };
-  Serial.printf("%s #%d%s n %.2f %.2f %.2f %.2f  e %+.3f  I %+.3f  st %+4d  v %d\n",
+  // 두 번째 칸 = 큰 조향 유지 방향(R/L). 진입/해제 시점을 파형으로 확인한다.
+  Serial.printf("%s #%d%s%s n %.2f %.2f %.2f %.2f  e %+.3f  I %+.3f  st %+4d  v %d\n",
                 s[state], stopCount,
                 chicane ? "Z" : (millis() < cornerUntil ? "c" : (slowZone ? "L" : " ")),
+                tholdDir > 0 ? "R" : (tholdDir < 0 ? "L" : " "),
                 nrm[0], nrm[1], nrm[2], nrm[3],
                 error, integ, lastSteer, lastBase);
 }
@@ -1050,6 +1166,11 @@ void handleSerial() {
       case ']': LATCH_IN = min(0.90f, LATCH_IN + 0.05f); printCfg(); break;
       case '[': LATCH_IN = max(0.05f, LATCH_IN - 0.05f); printCfg(); break;
       case 'n': LATCH_ON = !LATCH_ON; printCfg(); break;
+      case 'm': THOLD_ON = !THOLD_ON; if (!THOLD_ON) tholdDir = 0; printCfg(); break;
+      case 'U': THOLD_MAX_MS = min(3000, THOLD_MAX_MS + 100); printCfg(); break;
+      case 'u': THOLD_MAX_MS = max(200,  THOLD_MAX_MS - 100); printCfg(); break;
+      case 'J': V_TURN = min(V_MAX, V_TURN + 5); printCfg(); break;
+      case 'j': V_TURN = max(50,    V_TURN - 5); printCfg(); break;
       case 'Y': V_CHICANE = min(V_MAX, V_CHICANE + 5); printCfg(); break;
       case 'y': V_CHICANE = max(40, V_CHICANE - 5); printCfg(); break;
       case 'W': V_CORNER = min(V_MAX, V_CORNER + 5); printCfg(); break;
@@ -1096,6 +1217,9 @@ void printCfg() {
   Serial.printf("[조향래치] %s  진입 %.2f / 해제 %.2f  (현재 %s)\n",
                 LATCH_ON ? "ON" : "OFF", LATCH_IN, LATCH_OUT,
                 latchDir == 0 ? "-" : (latchDir > 0 ? "우 고정" : "좌 고정"));
+  Serial.printf("[회전유지] %s  타임아웃 %dms  V_TURN %d  (1100->0001 / 0011->1000, 현재 %s)\n",
+                THOLD_ON ? "ON" : "OFF", THOLD_MAX_MS, V_TURN,
+                tholdDir == 0 ? "-" : (tholdDir > 0 ? "우 유지중" : "좌 유지중"));
   Serial.printf("[코너직후] V_CORNER %d  유지 %dms  (오차 %.2f 초과 시 발동)\n",
                 V_CORNER, CORNER_HOLD_MS, CORNER_ERR);
   Serial.printf("[연속코너] V_CHICANE %d  (%d회 전환/%dms 이면 발동, 현재 %s)\n",
