@@ -30,7 +30,8 @@
      f/F 뒷바퀴차동게인   b/B 바깥보상비율(회두력 vs 평균속도 튐 트레이드오프)
      m 회전유지 on/off   u/U 회전유지 타임아웃 -100/+100ms   j/J 유지 중 속도
      h/H 급조향 유지 각도 -10/+10us  (조향각을 바꾸려면 파일 상단 '조향 서보' 참고)
-     ,/. 조향 중립 트림 -5/+5us      t 텔레메트리 on/off
+     ,/. 조향 중립 트림 -5/+5us      z/Z 좌우 모터 밸런스 (Z=왼쪽 강화)
+     t 텔레메트리 on/off
    BOOT 버튼 : 출발 / 정지 토글
    ========================================================================== */
 
@@ -67,9 +68,14 @@ int IR_WHITE[4] = {   54,   51,   47,   46 };   // 흰선/밝은 표면 위
    │ ★ 조향 각도를 바꾸고 싶을 때 - 무엇을 바꾸느냐에 따라 고칠 곳이 다르다 │
    └────────────────────────────────────────────────────────────────────┘
 
-   (1) 직진인데 차가 한쪽으로 쏠린다        ->  중립 트림 (steerCenter)
-       코드를 고치지 말고 주행 중 , / . 키로 5us 씩 맞춘다. NVS 에 자동 저장되어
-       다음 부팅에도 유지된다. 아예 기본값을 바꾸려면 아래 STEER_CENTER_DEF.
+   (1) 직진인데 차가 한쪽으로 쏠린다  ->  먼저 원인을 가른다. 둘 다 증상이 같다.
+       (1-a) 앞바퀴가 안 똑바르다  ->  중립 트림 (steerCenter)
+             x 로 세우면 서보가 중립으로 간다. 그때 앞바퀴가 차체와 나란한지
+             눈으로 본다. 틀어져 있으면 주행 중 , / . 키로 5us 씩 맞춘다.
+             NVS 에 자동 저장된다. 기본값을 바꾸려면 아래 STEER_CENTER_DEF.
+       (1-b) 좌우 모터 속도가 다르다  ->  MOTOR_BAL_K ('모터 밸런스' 항목, Z / z 키)
+             앞바퀴는 똑바른데 휜다면 이쪽이다. 조향 트림으로 덮으면 안 된다.
+             이유는 MOTOR_BAL_K 선언부 주석 참고.
 
    (2) 최대로 꺾이는 각도 자체를 바꾸고 싶다  ->  STEER_MAX
        '최대 조향'을 쓰는 모든 곳이 이 값을 본다 (복구 탐색, 원 주행 테스트,
@@ -99,7 +105,7 @@ int IR_WHITE[4] = {   54,   51,   47,   46 };   // 흰선/밝은 표면 위
 // 측정을 보수적으로 멈춘 값이었다. 가동범위가 75% 늘었고, 최소 회전반경은
 // 휠베이스/tan(36도) = 휠베이스 x 1.38 로 이전(x2.54) 대비 약 45% 줄어든다.
 // 기계 한계에 계속 힘을 주면 서보가 타므로 25us 마진을 남긴다.
-#define STEER_MAX         395   // 중립에서 좌우로 쓸 최대 us (약 36도)  <- 위 (2)
+#define STEER_MAX         360   // 중립에서 좌우로 쓸 최대 us (약 36도)  <- 위 (2)
 
 // 급조향 유지 중에만 쓰는 각도. STEER_MAX 와 분리해 둔 이유는, 코너에서 과회전할 때
 // 복구/원주행 같은 다른 동작까지 같이 약해지면 곤란하기 때문이다.
@@ -351,6 +357,48 @@ float OUTER_BOOST = 0.5f;
 #define PWM_DEADZONE_L  0
 #define PWM_DEADZONE_R  0
 
+/* --- 좌우 모터 밸런스 -------------------------------------------------------
+   같은 PWM 을 줘도 좌우 모터의 실제 속도가 다르면 차가 한쪽으로 휜다.
+   (실측 : 왼쪽 모터가 느려서 직진 시 왼쪽으로 붙었다.)
+
+   ★ 왜 조향 트림(steerCenter)으로 덮지 않는가
+     (1) 모터 불균형이 만드는 요 모멘트는 출력에 비례하는데 조향 트림은 고정값이다.
+         V_MIN 90 에서 맞추면 V_MAX 120 에서 모자라고, 정지선 근처 저속에서는
+         과보정된다. 한 속도에서만 맞는 보정이다.
+     (2) driveRear() 의 차동 계산은 좌우 대칭을 가정하고 inner/outer 를 만든다.
+         조향 트림은 직선만 가려줄 뿐, 좌회전과 우회전의 회두력이 서로 달라지는
+         문제는 그대로 남는다. 급조향 유지도 좌우 비대칭으로 동작하게 된다.
+     그래서 가장 낮은 층(driveL/driveR)에서 잡는다. 그러면 그 위의 모든 로직이
+     '좌우 대칭인 차'를 다루게 되어 설계한 대로 동작한다.
+
+   ★ 덧셈(오프셋)이 아니라 곱셈(비율)으로 보정하는 이유
+         왼쪽 = v x (1 + k)
+         오른쪽 = v x (1 - k)
+     모터의 성능 차이는 보통 '몇 PWM 차이'가 아니라 '몇 % 차이'다. 고정값으로
+     +20 / -20 을 주면 v=100 에서는 맞아도 v=200 에서는 보정이 절반으로 묽어진다.
+     비율로 주면 어느 속도에서든 같은 비로 유지된다.
+       v 100 -> 왼 120 / 오  80      v 200 -> 왼 240 / 오 160   (k = 0.20)
+     ※ 이 차의 실제 운전 범위는 85~135 로 좁아서 두 방식의 체감 차이는 크지 않다.
+       그래도 비율 쪽이 견고하고, 나중에 V_MAX 를 올리거나 내려도 보정을 다시
+       잡을 필요가 없다.
+
+   ★ 평균을 보존한다
+     (1+k) 와 (1-k) 를 대칭으로 걸어서 좌우 평균이 v 그대로다. 그래서
+     V_MAX / V_MIN / INNER_MIN_FWD / V_TURN 같은 기존 튜닝값을 다시 맞출 필요가 없다.
+     한쪽만 x0.8, 다른 쪽만 x0.6 처럼 주면 평균이 0.7v 로 떨어져 전체가 30% 느려지고
+     코너에서 토크가 모자라 멈춘다.
+
+   ★ 부호와 조절
+     양수 = 왼쪽을 올리고 오른쪽을 내린다 (왼쪽이 느릴 때 쓴다).
+     Z / z 키로 0.01 씩 조절하고 NVS 에 자동 저장된다.
+
+   ※ 소프트웨어로 덮기 전에 확인할 것 - 좌우 모터를 서로 바꿔 꽂았을 때 증상이
+     반대로 뒤집히면 모터/기어박스 문제가 맞다. 그대로 왼쪽이 느리면 드라이버
+     채널이나 배선 쪽이므로 하드웨어를 고치는 편이 낫다. 접촉 불량이면 주행 중에
+     보정량 자체가 변한다.                                                     */
+float MOTOR_BAL_K = 0.20f;      // 실측 : 왼쪽이 느려 왼 x1.20 / 오 x0.80
+#define MOTOR_BAL_K_MAX 0.40f   // Z/z 로 갈 수 있는 상한
+
 /* --- 표면 판정 임계 (정규화 0.0=검정 ~ 1.0=흰색) ------------------------- */
 #define TH_BRIGHT   0.70f
 #define TH_DARK     0.30f
@@ -511,18 +559,28 @@ void steerRel(int rel) {
   lastSteer = rel;   // 다음 주기에 '직전 조향 유지'가 필요한 곳들이 이 값을 쓴다
 }
 
-/* ------------------------------ 구동 ------------------------------------ */
-// v > 0 전진, v < 0 후진, 0 정지
+/* ------------------------------ 구동 ------------------------------------
+   ★ 좌우 모터 밸런스 (MOTOR_BAL_K) - 파일 상단 선언부 주석 참고
+     같은 PWM 을 줘도 실제 속도가 다른 것을 여기서 보정한다. 차동(driveRear)이
+     다 계산된 뒤 실제 PWM 을 쓰기 직전에 걸리므로, 상위 로직은 전부
+     '좌우 대칭인 차'를 다루게 된다.
+   v > 0 전진, v < 0 후진, 0 정지                                            */
 void driveL(int v) {
   int d = abs(v);
-  if (d > 0) d = map(d, 1, PWM_MAX, PWM_DEADZONE_L, PWM_MAX);   // 데드존 보정
+  if (d > 0) {
+    d = map(d, 1, PWM_MAX, PWM_DEADZONE_L, PWM_MAX);   // 데드존 보정
+    d = (int)(d * (1.0f + MOTOR_BAL_K) + 0.5f);        // 밸런스 : 왼쪽은 비율만큼 올린다
+  }
   d = constrain(d, 0, PWM_MAX);
   pwmW(PIN_L_IN1, CH_L1, v < 0 ? d : 0);
   pwmW(PIN_L_IN2, CH_L2, v > 0 ? d : 0);
 }
 void driveR(int v) {
   int d = abs(v);
-  if (d > 0) d = map(d, 1, PWM_MAX, PWM_DEADZONE_R, PWM_MAX);
+  if (d > 0) {
+    d = map(d, 1, PWM_MAX, PWM_DEADZONE_R, PWM_MAX);
+    d = (int)(d * (1.0f - MOTOR_BAL_K) + 0.5f);        // 밸런스 : 오른쪽은 비율만큼 내린다
+  }
   d = constrain(d, 0, PWM_MAX);
   pwmW(PIN_R_IN1, CH_R1, v < 0 ? d : 0);
   pwmW(PIN_R_IN2, CH_R2, v > 0 ? d : 0);
@@ -1140,6 +1198,8 @@ void saveCalib() {
   prefs.putBytes("blk2", IR_BLACK, sizeof(IR_BLACK));
   prefs.putBytes("wht2", IR_WHITE, sizeof(IR_WHITE));
   prefs.putInt("trim", steerCenter);
+  // 키 이름의 k = 비율 방식. 구버전 오프셋 값(정수 "mbal")이 남아 있어도 읽지 않는다.
+  prefs.putFloat("mbalk", MOTOR_BAL_K);
   prefs.end();
 }
 
@@ -1151,6 +1211,7 @@ void loadCalib() {
     Serial.println(F("(저장된 캘리브레이션 값 로드)"));
   }
   if (prefs.isKey("trim")) steerCenter = prefs.getInt("trim", STEER_CENTER_DEF);
+  if (prefs.isKey("mbalk")) MOTOR_BAL_K = prefs.getFloat("mbalk", 0.0f);
   prefs.end();
 }
 
@@ -1230,6 +1291,9 @@ void handleSerial() {
       case 'b': OUTER_BOOST = max(0.0f, OUTER_BOOST - 0.1f); printCfg(); break;
       case '.': steerCenter += 5; steerRel(lastSteer); saveCalib(); printCfg(); break;
       case ',': steerCenter -= 5; steerRel(lastSteer); saveCalib(); printCfg(); break;
+      // 좌우 모터 밸런스. Z = 왼쪽 강화(왼쪽이 느릴 때), z = 오른쪽 강화
+      case 'Z': MOTOR_BAL_K = min( MOTOR_BAL_K_MAX, MOTOR_BAL_K + 0.01f); saveCalib(); printCfg(); break;
+      case 'z': MOTOR_BAL_K = max(-MOTOR_BAL_K_MAX, MOTOR_BAL_K - 0.01f); saveCalib(); printCfg(); break;
       case '1': startCircle(-1); break;   // 좌 최대조향 원 주행
       case '2': startCircle(+1); break;   // 우 최대조향 원 주행
       case 'L': telem = false; dumpLog(); break;
@@ -1261,6 +1325,12 @@ void printCfg() {
                 V_MAX, V_MIN, KP, KD, KI, K_SLOW, K_PROG);
   Serial.printf("[조향] 중립 %d us  가동 +-%d us  뒷바퀴차동 %.2f\n",
                 steerCenter, STEER_MAX, DIFF_GAIN);
+  Serial.printf("[모터밸런스] k %+.2f (상한 %.2f)  좌 x%.2f / 우 x%.2f   v%d 이면 %d / %d  %s\n",
+                MOTOR_BAL_K, MOTOR_BAL_K_MAX,
+                1.0f + MOTOR_BAL_K, 1.0f - MOTOR_BAL_K, V_MAX,
+                (int)(V_MAX * (1.0f + MOTOR_BAL_K) + 0.5f),
+                (int)(V_MAX * (1.0f - MOTOR_BAL_K) + 0.5f),
+                MOTOR_BAL_K == 0 ? "-" : (MOTOR_BAL_K > 0 ? "왼쪽 강화" : "오른쪽 강화"));
   Serial.printf("[뒷바퀴차동] %.2f  (안쪽 최소 전진 %d - 양쪽 다 전진 유지)  바깥보상 %.1f\n",
                 DIFF_GAIN, INNER_MIN_FWD, OUTER_BOOST);
   Serial.printf("[조향래치] %s  진입 %.2f / 해제 %.2f  (현재 %s)\n",
