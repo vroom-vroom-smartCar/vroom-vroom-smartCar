@@ -32,6 +32,7 @@
      e/E 유지 중 안쪽바퀴 -5/+5   r/R 유지 중 바깥바퀴 -5/+5
      h/H 급조향 유지 각도 -10/+10us  (조향각을 바꾸려면 파일 상단 '조향 서보' 참고)
      ,/. 조향 중립 트림 -5/+5us      z/Z 왼쪽 모터 배율   a/A 오른쪽 모터 배율
+     q/Q 정지 감속시간 -10/+10ms
      t 텔레메트리 on/off
    BOOT 버튼 : 출발 / 정지 토글
    ========================================================================== */
@@ -449,8 +450,23 @@ float MOTOR_GAIN_R = 0.75f;     // 오른쪽 배율 (A/a 키)
              30.8mm > 24mm 가 되어 4채널 동시 감지가 아예 불가능해진다.)      */
 #define SKEW_MS       70
 #define CONFIRM_MS    12     // 안쪽 쌍 밝음이 이만큼 지속돼야 확정
-#define STOP_MS     1000     // 정지 유지 시간 (대회 규정 1초)
-#define BRAKE_MS      80     // 정지 직전 브레이크 (관성으로 선을 넘지 않게)
+/* --- 정지 시퀀스 (규정) ------------------------------------------------------
+   1. 정지선 감지   2. 정지   3. LED 1.5초 (ON0.5 -> OFF0.5 -> ON0.5 -> OFF)   4. 출발
+
+   ★ LED 는 '정차가 끝난 뒤'에 켜져야 한다
+     속도가 줄면서 켜지는 것은 규정상 인정되지 않는다. 그래서 감속 구간(phase 0)이
+     끝나야 LED 시퀀스가 시작되도록 단계를 나눴다. 상태(ST_STOPLINE)로 LED 를 켜면
+     브레이크가 걸리는 그 순간 같이 켜지므로, stopLed 플래그로 따로 제어한다.
+
+   ★ 중립으로 서지 않는다
+     예전에는 BRAKE_MS 뒤 motorsOff() 로 풀어서 1초 내내 중립 코스팅이었다.
+     지금은 정지 유지 구간 내내 motorsBrake() 를 계속 건다.
+
+   ★ BRAKE_MS 는 실측으로 맞출 것
+     이 시간 안에 완전히 서지 못하면 '움직이는 중에 LED 가 켜지는' 상황이 된다.
+     정지선 진입 속도가 95~120 이라 80ms 로 부족할 수 있다. q / Q 키로 조절한다. */
+int  BRAKE_MS   =   80;     // 감속 구간 (q/Q 키). 이 시간이 지나면 정차로 간주
+#define LED_STEP   500      // LED 점멸 단위. ON500 -> OFF500 -> ON500 = 1.5초
 /* 재출발 후 '방금 멈춘 그 선'을 다시 감지하지 않기 위한 차단.
    시간이 아니라 상태로 판단한다 — 안쪽 센서가 한 번 어두워지면(= 그 선을 벗어나면)
    즉시 감지를 재개한다. 시간으로 걸면(예전 500ms) 다음 정지선이 40cm 안에 있을 때
@@ -549,6 +565,7 @@ float    errBeforeBright  = 0;
 
 uint32_t stopPhaseEnd = 0;
 int      stopPhase    = 0;
+bool     stopLed      = false;   // 정지 중 LED 점멸 상태 (상태값이 아니라 시퀀스가 정한다)
 int      stopCount    = 0;       // 전원 ON 이후 통과한 정지선 번호
 bool     slowZone     = false;   // 저속 구간 주행 중
 uint32_t slowMinEnd   = 0;
@@ -795,13 +812,24 @@ void loop() {
 
   logSample();
 
+  /* ---- LED : 정지 시퀀스 전용 ----------------------------------------------
+     주행 중에는 항상 꺼둔다. 예전에는 ST_RUN 이면 LED1, ST_RECOVER 면 LED2 를
+     켜서 상태 표시로 썼는데, 심사에서 '정지 신호 LED' 와 헷갈릴 수 있다.
+     지금은 정지 시퀀스(stopLed)만 LED 를 쓴다.
+     ※ 출발 카운트다운 점멸은 남겨 두었다. 차가 곧 움직인다는 경고라 안전상
+       필요하고, 아직 주행 전이라 정지 신호와 혼동될 여지도 없다.            */
   if (autostartAt) {                          // 카운트다운 중: 양쪽 LED 점멸
     bool b = (millis() / 150) % 2;
     digitalWrite(PIN_LED1, b);
     digitalWrite(PIN_LED2, b);
-  } else {
-    digitalWrite(PIN_LED1, state == ST_RUN);
-    digitalWrite(PIN_LED2, state == ST_STOPLINE || state == ST_RECOVER);
+  } else if (state == ST_STOPLINE) {
+    // 상태가 아니라 시퀀스가 LED 를 정한다. 상태로 켜면 브레이크가 걸리는 순간
+    // = 아직 감속 중에 켜져서 규정 위반이 된다.
+    digitalWrite(PIN_LED1, stopLed);
+    digitalWrite(PIN_LED2, stopLed);
+  } else {                                    // 주행 / 복구 / 대기 - 전부 소등
+    digitalWrite(PIN_LED1, LOW);
+    digitalWrite(PIN_LED2, LOW);
   }
 
   telemetry();
@@ -1025,6 +1053,7 @@ bool isSlowStop(int n) {
 void enterStopline() {
   state        = ST_STOPLINE;
   stopPhase    = 0;
+  stopLed      = false;        // 감속 중에는 반드시 꺼진 상태
   stopPhaseEnd = millis() + BRAKE_MS;
   stopCount++;
   steerRel(0);                 // 정지선은 도로에 수직 -> 직진으로 서는 게 맞다
@@ -1034,17 +1063,35 @@ void enterStopline() {
 
 void runStopline() {
   uint32_t now = millis();
+
+  // 정지 유지 구간 내내 제동을 건다. 중립(motorsOff)으로 서면 규정 위반이다.
+  motorsBrake();
+
   if (now < stopPhaseEnd) return;
 
   switch (stopPhase) {
-    case 0:
-      motorsOff();
+    case 0:                        // 감속 완료 = 이 시점부터 정차 상태로 본다
+      stopLed      = true;         // LED 는 반드시 여기서부터만 켜진다
       stopPhase    = 1;
-      stopPhaseEnd = now + STOP_MS;
-      Serial.println(F(">> 정지 1초"));
+      stopPhaseEnd = now + LED_STEP;
+      Serial.println(F(">> 정차 완료 - LED 시퀀스 시작 (ON)"));
       break;
 
     case 1:
+      stopLed      = false;
+      stopPhase    = 2;
+      stopPhaseEnd = now + LED_STEP;
+      break;
+
+    case 2:
+      stopLed      = true;
+      stopPhase    = 3;
+      stopPhaseEnd = now + LED_STEP;
+      break;
+
+    case 3:                        // LED 1.5초 종료 -> 소등하고 출발
+      stopLed          = false;
+      stopPhase        = 4;
       lockoutUntil     = now + LOCKOUT_MS;   // 채터링 방지용 최소 시간
       stoplineArmed    = false;              // 이 선을 벗어나야 다시 무장된다
       resumeDeadline   = now + RESUME_CHK;
@@ -1356,6 +1403,9 @@ void handleSerial() {
       case 'z': MOTOR_GAIN_L = max(0.0f,           MOTOR_GAIN_L - 0.02f); saveCalib(); printCfg(); break;
       case 'A': MOTOR_GAIN_R = min(MOTOR_GAIN_MAX, MOTOR_GAIN_R + 0.02f); saveCalib(); printCfg(); break;
       case 'a': MOTOR_GAIN_R = max(0.0f,           MOTOR_GAIN_R - 0.02f); saveCalib(); printCfg(); break;
+      // 감속 구간 길이. 정차 전에 LED 가 켜지면 늘리고, 너무 오래 서 있으면 줄인다.
+      case 'Q': BRAKE_MS = min(600, BRAKE_MS + 10); printCfg(); break;
+      case 'q': BRAKE_MS = max( 20, BRAKE_MS - 10); printCfg(); break;
       case '1': startCircle(-1); break;   // 좌 최대조향 원 주행
       case '2': startCircle(+1); break;   // 우 최대조향 원 주행
       case 'L': telem = false; dumpLog(); break;
@@ -1412,6 +1462,8 @@ void printCfg() {
   Serial.printf("[저속구간] V_SLOW %d, 적용 정지선 ", V_SLOW);
   for (int i = 0; SLOW_AFTER_STOP[i] != 0; i++) Serial.printf("%d ", SLOW_AFTER_STOP[i]);
   Serial.printf(" (현재 #%d %s)\n", stopCount, slowZone ? "저속중" : "-");
+  Serial.printf("[정지시퀀스] 감속 %dms (q/Q) -> LED ON%d / OFF%d / ON%d -> 출발  (총 정지 %dms)\n",
+                BRAKE_MS, LED_STEP, LED_STEP, LED_STEP, BRAKE_MS + LED_STEP * 3);
   Serial.printf("[캘리브] BLACK %d %d %d %d / WHITE %d %d %d %d\n\n",
                 IR_BLACK[0], IR_BLACK[1], IR_BLACK[2], IR_BLACK[3],
                 IR_WHITE[0], IR_WHITE[1], IR_WHITE[2], IR_WHITE[3]);
