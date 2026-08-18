@@ -29,7 +29,7 @@
      +/- 최고속도   k/K Kp   d/D Kd   i/I Ki   s/S 감속게인
      f/F 뒷바퀴차동게인   b/B 바깥보상비율(회두력 vs 평균속도 튐 트레이드오프)
      m 회전유지 on/off   u/U 회전유지 타임아웃 -100/+100ms   j/J 유지 중 속도
-     e/E 유지 중 안쪽바퀴 -5/+5   r/R 유지 중 바깥바퀴 -5/+5
+     o 회전유지 편집방향(좌/우) 전환   e/E 안쪽바퀴 -5/+5   r/R 바깥바퀴 -5/+5
      h/H 급조향 유지 각도 -10/+10us  (조향각을 바꾸려면 파일 상단 '조향 서보' 참고)
      ,/. 조향 중립 트림 -5/+5us      z/Z 왼쪽 모터 배율   a/A 오른쪽 모터 배율
      q/Q 정지 감속시간 -10/+10ms
@@ -107,7 +107,7 @@ int IR_WHITE[4] = {   54,   51,   47,   46 };   // 흰선/밝은 표면 위
 // 측정을 보수적으로 멈춘 값이었다. 가동범위가 75% 늘었고, 최소 회전반경은
 // 휠베이스/tan(36도) = 휠베이스 x 1.38 로 이전(x2.54) 대비 약 45% 줄어든다.
 // 기계 한계에 계속 힘을 주면 서보가 타므로 25us 마진을 남긴다.
-#define STEER_MAX         360   // 중립에서 좌우로 쓸 최대 us (약 36도)  <- 위 (2)
+#define STEER_MAX         360   // 중립에서 좌우로 쓸 최대 us (약 32.6도)  <- 위 (2)
 
 // 급조향 유지 중에만 쓰는 각도. STEER_MAX 와 분리해 둔 이유는, 코너에서 과회전할 때
 // 복구/원주행 같은 다른 동작까지 같이 약해지면 곤란하기 때문이다.
@@ -134,8 +134,8 @@ int STEER_TURN = STEER_MAX;
      앞바퀴를 36도까지 꺾으면 타이어가 심하게 끌려서 직선보다 부하가 훨씬 크다.
      직선에서 도는 출력이라도 코너에서는 못 이기고 멈춘다(실주행으로 확인).
      그래서 코너 최저 출력을 넉넉히 잡는다. 코너에서 멈추면 더 올릴 것.       */
-int V_MAX  = 120;
-int V_MIN  = 90;
+int V_MAX  = 100;
+int V_MIN  = 80;
 
 /* --- 정지선 번호 기반 저속 구간 -------------------------------------------
    정지선은 이 트랙에서 유일하게 안정적으로 인식되는 지형지물이라, 세어 두면
@@ -226,7 +226,7 @@ float K_SLOW = 60.0f;
    단독 코너 뒤에도 이 시간만큼 느려지므로 랩타임을 조금 잃는 것이 대가다.     */
 #define CORNER_ERR      0.35f   // 이 오차를 넘으면 '코너를 겪었다'로 판정
 #define CORNER_HOLD_MS   1800   // 그 이후 속도 상한을 낮게 유지할 시간
-int V_CORNER = 95;              // 코너 직후 구간 속도 상한
+int V_CORNER = 85;              // 코너 직후 구간 속도 상한
 
 /* --- 연속 코너(지그재그) 감지 ------------------------------------------------
    단일 코너는 통과 후 직선에서 자세를 회복할 여유가 있지만, 90도 코너가 연달아
@@ -240,7 +240,7 @@ int V_CORNER = 95;              // 코너 직후 구간 속도 상한
 #define CHIC_ERR     0.30f   // 이 크기를 넘는 오차만 부호 전환으로 센다 (노이즈 배제)
 #define CHIC_WIN_MS   1600   // 관찰 창
 #define CHIC_FLIPS       2   // 창 안에 이만큼 전환되면 연속 코너로 판정
-int V_CHICANE = 85;          // 연속 코너 구간 속도 상한 (V_MIN 보다 낮게)
+int V_CHICANE = 75;          // 연속 코너 구간 속도 상한 (V_MIN 보다 낮게)
 /* 판정은 '두 번째 전환' 이후에야 켜지므로 그대로 두면 굽이마다 껐다 켜졌다 한다.
    한 번 발동하면 이만큼 유지해서 구간 전체를 낮은 속도로 통과시킨다. */
 #define CHIC_HOLD_MS  2500
@@ -305,7 +305,29 @@ float LATCH_OUT  = 0.15f;   // 래치 해제 오차
        로직이 잘못된 것이므로, 값을 늘리지 말고 원인을 볼 것.                    */
 bool THOLD_ON      = true;   // m 키로 토글 (A/B 비교용)
 #define THOLD_IN_MS   20     // 진입 패턴이 이만큼 지속돼야 발동 (노이즈 배제)
-int  THOLD_MAX_MS  = 1200;   // 안전장치 : 이 시간을 넘으면 강제 해제 (u/U 키)
+int  THOLD_MAX_MS  = 4000;   // 안전장치 : 이 시간을 넘으면 강제 해제 (u/U 키)
+                             //  후진 셔플을 몇 번 하려면 넉넉해야 한다
+
+/* --- 후진 셔플 (3점 회전) ----------------------------------------------------
+   조향각이 물리적으로 부족해서 한 번에 못 도는 코너를 '전진 - 후진 - 전진' 으로
+   나눠서 돈다. 안쪽 뒷바퀴를 역회전시켜 억지로 비트는 방식(스키드)보다 타이어와
+   모터에 부담이 적고, 저속에서 확실하다.
+
+   ★ 후진할 때는 조향을 반대로 꺾는다
+       회전율 = (속도 / 휠베이스) x tan(조향각)
+       전진 + 좌조향  ->  좌회전
+       후진 + 좌조향  ->  우회전   (돌린 것을 되돌린다)
+       후진 + 우조향  ->  좌회전   <- 이것을 쓴다
+     후진 중에도 같은 방향으로 회전이 계속 쌓인다. 기존 복구 로직은 후진할 때
+     조향을 중립에 뒀는데, 그러면 회전이 전혀 쌓이지 않는다.
+
+   ★ 후진 전환 신호
+     앞 센서 4개가 모두 흰색 = 센서 바가 도로를 벗어남. 규정상 바퀴 하나가
+     나가는 것은 허용이므로 이것을 '이탈'이 아니라 '더 못 파고든다'는 신호로 쓴다.
+     그래서 유지 중에는 이탈 판정(enterRecover)을 걸지 않는다.               */
+#define SHUF_TRIG_MS  150    // 앞이 도로를 벗어난 상태가 이만큼 지속되면 후진
+int  SHUF_REV_MS   = 350;    // 한 번 후진하는 시간
+int  SHUF_REV_DUTY =  90;    // 후진 출력 (좌우 배율은 그대로 적용된다)
 int  V_TURN        = 90;     // 유지 중 속도 상한 (j/J 키)
 
 /* 유지 중 좌우 바퀴 출력 (요구사항 2-5 : "안쪽은 아주 작은 속도 또는 멈춤,
@@ -326,11 +348,29 @@ int  V_TURN        = 90;     // 유지 중 속도 상한 (j/J 키)
      안쪽 60 이면 실제 PWM 은 우회전 시 60 x 0.80 = 48, 좌회전 시 60 x 1.20 = 72.
      실효 속도는 둘 다 60 이라 의도대로지만, 오른쪽 모터에 48 이 들어간다.
      [:242] 의 "한쪽을 제동하면 노면 저항으로 차가 못 나간다" 가 여기서 나올 수
-     있다. 우회전에서 먼저 멈칫하면 TURN_INNER 를 올릴 것.
+     있다. 우회전에서 먼저 멈칫하면 TURN_INNER_R 을 올릴 것.
 
    ※ V_TURN 은 유지 중 base 를 누르지만, 실제 바퀴 출력은 아래 두 값이 정한다.  */
-int  TURN_INNER    = 40;     // 안쪽 바퀴 (e/E 키, 0 = 정지)
-int  TURN_OUTER    = 100;    // 바깥 바퀴 (r/R 키)
+/* ★ 이 네 값은 '최종 PWM' 이다 - 좌우 배율(MOTOR_GAIN_L/R)이 곱해지지 않는다
+     유지 중에는 바퀴별 목표를 직접 지정하는데, 거기에 배율을 또 곱하면 값이
+     뒤틀린다. 실제로 배율 1.75/0.70 일 때 이런 일이 벌어졌다 :
+         명령  안쪽 30 / 바깥 100
+         우회전 -> 바깥(좌) 175 / 안쪽(우)  21   (차동 정상)
+         좌회전 -> 안쪽(좌)  52 / 바깥(우)  70   (차동이 거의 사라짐)
+     배율을 더 올리면 좌회전은 안쪽이 바깥보다 빨라져 회전을 방해하기까지 한다.
+     직진용 배율과 회전용 목표가 서로를 망치지 않도록 여기서는 배율을 건너뛴다.
+
+   ★ 방향별로 나누는 이유
+     배율을 건너뛰면 좌우 모터 성능 차이는 값 자체에 녹여 넣어야 한다.
+     왼쪽이 약하므로 같은 PWM 이라도 실제 속도가 다르다. 그래서 우회전용과
+     좌회전용을 따로 둔다.
+
+   조절 : o 키로 편집할 방향을 고르고, e/E(안쪽) r/R(바깥) 로 5씩 움직인다.  */
+int  TURN_INNER_R  =  15;    // 우회전 안쪽 = 우측 바퀴
+int  TURN_OUTER_R  = 140;    // 우회전 바깥 = 좌측 바퀴 (약한 모터라 값이 크다)
+int  TURN_INNER_L  =  20;    // 좌회전 안쪽 = 좌측 바퀴
+int  TURN_OUTER_L  = 110;    // 좌회전 바깥 = 우측 바퀴
+bool turnEditL     = false;  // o 키 : false = 우회전 편집, true = 좌회전 편집
 /* V_TURN 을 따로 두는 이유 : 유지 중 0000 구간에서는 error 가 0 이라 errLP 가
    τ약 417ms 로 떨어진다. 그러면 최대 조향으로 꺾은 채 속도가 다시 올라간다.
    지금 상수 조합에서는 cornerUntil(진입 시 +1800ms)이 살아 있어 vTop 이 95 로
@@ -436,7 +476,7 @@ float OUTER_BOOST = 0.5f;
      채널이나 배선 쪽이므로 하드웨어를 고치는 편이 낫다. 접촉 불량이면 주행 중에
      보정량 자체가 변한다.                                                     */
 float MOTOR_GAIN_L = 1.75f;     // 왼쪽 배율 (Z/z 키). 실측 : 왼쪽 모터가 약함
-float MOTOR_GAIN_R = 0.75f;     // 오른쪽 배율 (A/a 키)
+float MOTOR_GAIN_R = 0.70f;     // 오른쪽 배율 (A/a 키)
 #define MOTOR_GAIN_MAX 2.0f
 
 /* --- 표면 판정 임계 (정규화 0.0=검정 ~ 1.0=흰색) ------------------------- */
@@ -556,6 +596,9 @@ uint32_t latchLowSince  = 0;   // 해제 조건 지속 시작 시각
 int      tholdDir       = 0;   // 큰 조향 유지 : 0 없음, +1 우, -1 좌
 uint32_t tholdSince     = 0;   // 진입 패턴(1100/0011) 지속 시작 시각
 uint32_t tholdStart     = 0;   // 유지 시작 시각 (경과 표시 / 타임아웃)
+bool     tholdRev       = false; // 셔플 : true 면 후진 단계
+uint32_t tholdRevEnd    = 0;     // 후진 종료 시각
+uint32_t tholdOffSince  = 0;     // 앞이 도로를 벗어난 시각
 bool     stoplineArmed    = true;   // 재출발 후 그 선을 벗어나야 다시 무장된다
 uint32_t innerBrightSince = 0;
 uint32_t allBrightSince   = 0;
@@ -565,6 +608,7 @@ float    errBeforeBright  = 0;
 
 uint32_t stopPhaseEnd = 0;
 int      stopPhase    = 0;
+bool     rawPwm       = false;   // true 면 driveL/R 이 좌우 배율을 건너뛴다 (유지 구간 전용)
 bool     stopLed      = false;   // 정지 중 LED 점멸 상태 (상태값이 아니라 시퀀스가 정한다)
 int      stopCount    = 0;       // 전원 ON 이후 통과한 정지선 번호
 bool     slowZone     = false;   // 저속 구간 주행 중
@@ -625,7 +669,7 @@ void driveL(int v) {
   int d = abs(v);
   if (d > 0) {
     d = map(d, 1, PWM_MAX, PWM_DEADZONE_L, PWM_MAX);   // 데드존 보정
-    d = (int)(d * MOTOR_GAIN_L + 0.5f);                // 밸런스 : 왼쪽 배율
+    if (!rawPwm) d = (int)(d * MOTOR_GAIN_L + 0.5f);    // 밸런스 : 왼쪽 배율
   }
   d = constrain(d, 0, PWM_MAX);
   pwmW(PIN_L_IN1, CH_L1, v < 0 ? d : 0);
@@ -635,7 +679,7 @@ void driveR(int v) {
   int d = abs(v);
   if (d > 0) {
     d = map(d, 1, PWM_MAX, PWM_DEADZONE_R, PWM_MAX);
-    d = (int)(d * MOTOR_GAIN_R + 0.5f);                // 밸런스 : 오른쪽 배율
+    if (!rawPwm) d = (int)(d * MOTOR_GAIN_R + 0.5f);    // 밸런스 : 오른쪽 배율
   }
   d = constrain(d, 0, PWM_MAX);
   pwmW(PIN_R_IN1, CH_R1, v < 0 ? d : 0);
@@ -647,13 +691,22 @@ void driveR(int v) {
 void driveRear(int v, int steerRelUs) {
   int inner, outer;
 
-  // ---- 급조향 유지 중 : 비례 차동을 건너뛰고 직접 지정 (위 TURN_INNER 주석) ----
+  // ---- 급조향 유지 중 : 비례 차동을 건너뛰고 방향별로 직접 지정 ----
   // 일반 코너링(DIFF_GAIN / INNER_MIN_FWD)은 검증된 그대로 두기 위해 분리했다.
   // tholdDir 은 ST_RUN 밖으로 나갈 때 반드시 0 으로 지워진다 (복구/원주행 오적용 방지).
   if (tholdDir != 0) {
-    inner = TURN_INNER;
-    outer = TURN_OUTER;
-  } else {
+    if (tholdRev) {                    // 셔플 후진 : 양 바퀴 뒤로 (배율은 적용)
+      driveL(-SHUF_REV_DUTY); driveR(-SHUF_REV_DUTY);
+      return;
+    }
+    // 방향별 최종 PWM 을 그대로 내보낸다. rawPwm 으로 좌우 배율을 건너뛴다.
+    rawPwm = true;
+    if (tholdDir > 0) { driveL(TURN_OUTER_R); driveR(TURN_INNER_R); }  // 우회전
+    else              { driveL(TURN_INNER_L); driveR(TURN_OUTER_L); }  // 좌회전
+    rawPwm = false;
+    return;
+  }
+  {
     float f    = (float)steerRelUs / (float)STEER_MAX;      // -1 ~ +1
     float gain = min(DIFF_GAIN, DIFF_MAX);
     int   d    = (int)(v * gain * fabs(f) * 0.5f);          // 절반씩 나눠 적용 (전체 차동폭)
@@ -687,6 +740,7 @@ void resetControl() {
   prevError = 0; integ = 0; errLP = 0;
   latchDir = 0; latchHighSince = 0; latchLowSince = 0;
   tholdDir = 0; tholdSince = 0; tholdStart = 0;
+  tholdRev = false; tholdOffSince = 0;
   for (int i = 0; i < CHIC_N; i++) flipTimes[i] = 0;
   flipIdx = 0; prevSign = 0; chicane = false; chicUntil = 0; cornerUntil = 0; dErrF = 0;
 }
@@ -858,7 +912,10 @@ void runDrive() {
   // ---- 이탈 감지 : 4채널 전부 밝음이 오래 지속 ----
   if (allBright()) {
     if (allBrightSince == 0) allBrightSince = now;
-    if (now - allBrightSince >= OFFTRACK_MS) { enterRecover(); return; }
+    // 유지 중에는 이탈로 보지 않는다. 앞 센서가 도로를 벗어난 것은 '더 못
+    // 파고든다'는 신호이고, 아래 셔플이 후진으로 처리한다. (바퀴 하나가
+    // 나가는 것은 규정상 허용이라 여기서 복구를 걸면 오히려 손해다)
+    if (tholdDir == 0 && now - allBrightSince >= OFFTRACK_MS) { enterRecover(); return; }
   } else {
     allBrightSince = 0;
   }
@@ -898,6 +955,7 @@ void runDrive() {
           tholdDir   = det;
           tholdStart = now;
           tholdSince = 0;
+          tholdRev   = false; tholdOffSince = 0;   // 셔플은 전진부터
           integ      = 0.0f;    // 진입 전 적분이 반대로 밀지 않게 비우고 시작
           Serial.printf(">> 회전 유지 진입 (%s)\n", det > 0 ? "우" : "좌");
         }
@@ -905,8 +963,26 @@ void runDrive() {
         tholdSince = 0;
       }
     } else {
+      /* ---- 후진 셔플 : 전진 <-> 후진 전환 (위 SHUF_TRIG_MS 주석 참고) ---- */
+      if (tholdRev) {
+        if (now >= tholdRevEnd) {                     // 후진 끝 -> 다시 파고든다
+          tholdRev = false; tholdOffSince = 0;
+          Serial.println(F("   셔플 : 후진 끝, 다시 전진"));
+        }
+      } else if (allBright()) {                       // 앞이 도로를 벗어남
+        if (tholdOffSince == 0) tholdOffSince = now;
+        else if (now - tholdOffSince >= SHUF_TRIG_MS) {
+          tholdRev    = true;
+          tholdRevEnd = now + SHUF_REV_MS;
+          Serial.println(F("   셔플 : 더 못 파고듦 -> 반대 조향으로 후진"));
+        }
+      } else {
+        tholdOffSince = 0;
+      }
+
       int opp = turnEntryDir();
-      if (turnExitPattern(tholdDir)) {                // (1) 정확히 0001 / 1000
+      // 해제 판정은 전진 중에만 한다 (후진 중 스치는 패턴은 완료가 아니다)
+      if (!tholdRev && turnExitPattern(tholdDir)) {    // (1) 정확히 0001 / 1000
         Serial.printf(">> 회전 유지 해제 (%s 완료, %lums)\n",
                       tholdDir > 0 ? "우" : "좌", (unsigned long)(now - tholdStart));
         tholdDir = 0; integ = 0.0f;
@@ -914,6 +990,7 @@ void runDrive() {
         Serial.printf(">> 회전 유지 전환 (%s -> %s)\n",
                       tholdDir > 0 ? "우" : "좌", opp > 0 ? "우" : "좌");
         tholdDir = opp; tholdStart = now; integ = 0.0f;
+        tholdRev = false; tholdOffSince = 0;
       } else if (now - tholdStart >= (uint32_t)THOLD_MAX_MS) {   // (3) 타임아웃
         Serial.printf("!! 회전 유지 해제 (타임아웃 %dms) - 0001 을 못 봄\n",
                       THOLD_MAX_MS);
@@ -951,7 +1028,9 @@ void runDrive() {
 
   // ---- 큰 조향 유지 출력 : 해제 패턴까지 조향을 고정 ----
   // 각도는 STEER_TURN(기본 = STEER_MAX, h/H 키). 과회전하면 이 값만 낮추면 된다.
-  if (tholdDir != 0) steer = tholdDir * STEER_TURN;
+  // 후진 단계에서는 조향을 반대로 건다. 후진 + 반대 조향이라야 회전이 같은
+  // 방향으로 계속 쌓인다 (위 SHUF_TRIG_MS 주석의 회전율 식 참고).
+  if (tholdDir != 0) steer = (tholdRev ? -tholdDir : tholdDir) * STEER_TURN;
 
   // ---- 조향 래치 (위 LATCH_IN 주석 참고) ----
   // 유지 중에는 건너뛴다. 둘 다 켜져 있으면 래치가 나중에 덮어써서
@@ -1118,17 +1197,29 @@ void runStopline() {
 // 앞바퀴 조향 차량은 "왔던 길을 그대로 후진"하는 것이 가장 확실한 복귀 방법이다.
 // 그래도 못 찾으면 조향을 걸고 전진하며 검정을 탐색한다.
 void enterRecover() {
+  /* ★ 순서 주의 : 반드시 먼저 멈춘 뒤에 로그를 저장한다.
+     saveLog() 는 링버퍼 2400바이트를 플래시(NVS)에 쓰느라 수십 ms 동안 loop 를
+     통째로 막는다. 그런데 모터 PWM 은 LEDC 하드웨어가 따로 출력하고 있어서,
+     CPU 가 멈춰 있어도 직전에 써둔 듀티를 계속 내보낸다.
+     이탈 감지는 runDrive() 앞쪽에서 곧바로 return 하므로 '직전 듀티'는 정상
+     전진값이다. 즉 예전 순서(저장 -> 상태변경)로는 이미 코스를 벗어난 상태에서
+     수십 ms 를 더 전진했다. 0.3m/s 기준 15~30mm 로, 도로폭 129mm 에서는
+     복구 거리를 눈에 띄게 늘린다.
+     ※ 이 지연은 전원 ON 후 첫 이탈에만 생긴다 (logFrozen 이 막는다). */
+  motorsBrake();                   // 관성까지 잡고 나서 저장한다
+  state       = ST_RECOVER;
+
   if (!logFrozen) {                // 이탈 직전 8초를 보존 후 플래시에 저장
     logFrozen = true;
-    saveLog();                     // 수십 ms 걸리지만 이미 복구 상태라 허용
+    saveLog();                     // 수십 ms 블로킹. 이미 정지시켜 뒀으므로 안전하다.
     Serial.println(F(">> 블랙박스 저장됨"));
   }
-  state       = ST_RECOVER;
+
   recPhase    = 0;
-  recPhaseEnd = millis() + REV_MS;
-  // 복구 중에도 driveRear 를 쓰므로, 유지 상태가 남아 있으면 TURN_INNER/OUTER 가
+  recPhaseEnd = millis() + REV_MS; // 저장이 끝난 시각 기준 (후진 400ms 가 깎이지 않게)
+  // 복구 중에도 driveRear 를 쓰므로, 유지 상태가 남아 있으면 회전용 바퀴 출력이
   // 잘못 적용된다. 여기서 지운다. (원 주행 테스트도 같은 이유로 지운다)
-  tholdDir = 0; tholdSince = 0;
+  tholdDir = 0; tholdSince = 0; tholdRev = false;
   Serial.printf(">> 코스 이탈 - 복구 (마지막 %s)\n",
                 lastDir > 0 ? "좌측밀림" : "우측밀림");
 }
@@ -1175,7 +1266,7 @@ void startCircle(int dir) {
   circleDir = dir;
   circleEnd = millis() + CIRCLE_MS;
   state     = ST_CIRCLE;
-  tholdDir  = 0; tholdSince = 0;   // 유지 상태가 남아 원 주행 출력을 덮지 않게
+  tholdDir  = 0; tholdSince = 0; tholdRev = false;   // 유지 상태가 남아 원 주행 출력을 덮지 않게
   Serial.printf("\n>> 원 주행 테스트 (%s 최대조향, %d초)\n",
                 dir > 0 ? "우" : "좌", CIRCLE_MS / 1000);
   Serial.println(F("   차가 그린 원의 '지름'을 자로 재세요."));
@@ -1330,7 +1421,8 @@ void telemetry() {
   Serial.printf("%s #%d%s%s n %.2f %.2f %.2f %.2f  e %+.3f  I %+.3f  st %+4d  v %d\n",
                 s[state], stopCount,
                 chicane ? "Z" : (millis() < cornerUntil ? "c" : (slowZone ? "L" : " ")),
-                tholdDir > 0 ? "R" : (tholdDir < 0 ? "L" : " "),
+                tholdDir == 0 ? " " : (tholdRev ? (tholdDir > 0 ? "r" : "l")
+                                                  : (tholdDir > 0 ? "R" : "L")),
                 nrm[0], nrm[1], nrm[2], nrm[3],
                 error, integ, lastSteer, lastBase);
 }
@@ -1382,10 +1474,15 @@ void handleSerial() {
       case 'J': V_TURN = min(V_MAX, V_TURN + 5); printCfg(); break;
       case 'j': V_TURN = max(50,    V_TURN - 5); printCfg(); break;
       // 급조향 유지 중 좌우 바퀴 출력. e/E 안쪽, r/R 바깥
-      case 'E': TURN_INNER = min(PWM_MAX, TURN_INNER + 5); printCfg(); break;
-      case 'e': TURN_INNER = max(0,       TURN_INNER - 5); printCfg(); break;
-      case 'R': TURN_OUTER = min(PWM_MAX, TURN_OUTER + 5); printCfg(); break;
-      case 'r': TURN_OUTER = max(0,       TURN_OUTER - 5); printCfg(); break;
+      case 'o': turnEditL = !turnEditL; printCfg(); break;   // 편집 방향 전환
+      case 'E': if (turnEditL) TURN_INNER_L = min(PWM_MAX, TURN_INNER_L + 5);
+                else          TURN_INNER_R = min(PWM_MAX, TURN_INNER_R + 5); printCfg(); break;
+      case 'e': if (turnEditL) TURN_INNER_L = max(0,       TURN_INNER_L - 5);
+                else          TURN_INNER_R = max(0,       TURN_INNER_R - 5); printCfg(); break;
+      case 'R': if (turnEditL) TURN_OUTER_L = min(PWM_MAX, TURN_OUTER_L + 5);
+                else          TURN_OUTER_R = min(PWM_MAX, TURN_OUTER_R + 5); printCfg(); break;
+      case 'r': if (turnEditL) TURN_OUTER_L = max(0,       TURN_OUTER_L - 5);
+                else          TURN_OUTER_R = max(0,       TURN_OUTER_R - 5); printCfg(); break;
       case 'H': STEER_TURN = min(STEER_MAX, STEER_TURN + 10); printCfg(); break;
       case 'h': STEER_TURN = max(50,        STEER_TURN - 10); printCfg(); break;
       case 'Y': V_CHICANE = min(V_MAX, V_CHICANE + 5); printCfg(); break;
@@ -1453,8 +1550,11 @@ void printCfg() {
                 THOLD_MAX_MS, V_TURN);
   Serial.printf("           1100->0001 / 0011->1000  (현재 %s)\n",
                 tholdDir == 0 ? "-" : (tholdDir > 0 ? "우 유지중" : "좌 유지중"));
-  Serial.printf("           유지 중 바퀴 : 안쪽 %d (e/E) / 바깥 %d (r/R)  <- 비례차동 대신 직접 지정\n",
-                TURN_INNER, TURN_OUTER);
+  Serial.printf("           유지 중 바퀴(최종 PWM, 배율 미적용)\n"
+                "             우회전  바깥(좌) %3d / 안쪽(우) %3d  %s\n"
+                "             좌회전  안쪽(좌) %3d / 바깥(우) %3d  %s\n",
+                TURN_OUTER_R, TURN_INNER_R, turnEditL ? "" : "<- o 로 선택됨",
+                TURN_INNER_L, TURN_OUTER_L, turnEditL ? "<- o 로 선택됨" : "");
   Serial.printf("[코너직후] V_CORNER %d  유지 %dms  (오차 %.2f 초과 시 발동)\n",
                 V_CORNER, CORNER_HOLD_MS, CORNER_ERR);
   Serial.printf("[연속코너] V_CHICANE %d  (%d회 전환/%dms 이면 발동, 현재 %s)\n",
