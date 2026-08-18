@@ -1,0 +1,332 @@
+<title>연속 코너 문제 — 자문 요청</title>
+<style>
+  :root{
+    --bg:#F5F6F4; --surface:#FFFFFF; --ink:#191C1E; --muted:#676D71;
+    --rule:#E1E3E0; --rule-soft:#EDEEEB;
+    --brick:#B23A2E; --pine:#2E6B4F;
+    --road:#1F2224; --edge:#FFFFFF; --floor:#D9DBD6;
+    --shadow:0 1px 2px rgba(25,28,30,.05), 0 8px 24px -12px rgba(25,28,30,.12);
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#121415; --surface:#1A1D1F; --ink:#E9EBE8; --muted:#9AA0A3;
+      --rule:#2C3032; --rule-soft:#232729;
+      --brick:#E08376; --pine:#7BBF9A;
+      --road:#0C0E0F; --edge:#F2F3F1; --floor:#33383A;
+      --shadow:0 1px 2px rgba(0,0,0,.3), 0 8px 24px -12px rgba(0,0,0,.6);
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#121415; --surface:#1A1D1F; --ink:#E9EBE8; --muted:#9AA0A3;
+    --rule:#2C3032; --rule-soft:#232729;
+    --brick:#E08376; --pine:#7BBF9A;
+    --road:#0C0E0F; --edge:#F2F3F1; --floor:#33383A;
+    --shadow:0 1px 2px rgba(0,0,0,.3), 0 8px 24px -12px rgba(0,0,0,.6);
+  }
+  :root[data-theme="light"]{
+    --bg:#F5F6F4; --surface:#FFFFFF; --ink:#191C1E; --muted:#676D71;
+    --rule:#E1E3E0; --rule-soft:#EDEEEB;
+    --brick:#B23A2E; --pine:#2E6B4F;
+    --road:#1F2224; --edge:#FFFFFF; --floor:#D9DBD6;
+    --shadow:0 1px 2px rgba(25,28,30,.05), 0 8px 24px -12px rgba(25,28,30,.12);
+  }
+
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:"Apple SD Gothic Neo","Pretendard","Malgun Gothic",-apple-system,
+                BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    font-size:16.5px; line-height:1.75;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:720px; margin:0 auto; padding:0 24px 96px}
+  .bleed{max-width:880px; margin-left:auto; margin-right:auto}
+
+  header{padding:72px 0 44px; border-bottom:1px solid var(--rule)}
+  .eyebrow{
+    font-size:12px; letter-spacing:.14em; text-transform:uppercase;
+    color:var(--muted); font-weight:600; margin:0 0 14px;
+  }
+  h1{
+    font-size:clamp(28px,5vw,40px); line-height:1.22; font-weight:700;
+    letter-spacing:-.02em; margin:0 0 18px; text-wrap:balance;
+  }
+  .lede{font-size:18px; color:var(--muted); margin:0; text-wrap:pretty}
+
+  section{padding-top:52px}
+  h2{
+    font-size:21px; font-weight:700; letter-spacing:-.01em;
+    margin:0 0 6px; text-wrap:balance;
+  }
+  h2 .num{
+    color:var(--muted); font-weight:600; font-variant-numeric:tabular-nums;
+    margin-right:10px;
+  }
+  .sub{color:var(--muted); font-size:15px; margin:0 0 22px}
+  p{margin:0 0 16px; text-wrap:pretty}
+  strong{font-weight:700}
+
+  .callout{
+    background:var(--surface); border:1px solid var(--rule);
+    border-radius:10px; padding:20px 22px; margin:22px 0;
+    box-shadow:var(--shadow);
+  }
+  .callout.key{border-left:3px solid var(--brick)}
+  .callout p:last-child{margin-bottom:0}
+  .callout h3{font-size:16px; margin:0 0 10px; font-weight:700}
+
+  figure{margin:26px 0 30px}
+  figure svg{width:100%; height:auto; display:block}
+  figcaption{
+    font-size:14px; color:var(--muted); margin-top:12px;
+    text-align:center; text-wrap:pretty;
+  }
+  .fig-card{
+    background:var(--surface); border:1px solid var(--rule);
+    border-radius:12px; padding:26px 22px 20px; box-shadow:var(--shadow);
+  }
+
+  table{
+    width:100%; border-collapse:collapse; margin:20px 0; font-size:15px;
+  }
+  .scroll{overflow-x:auto; -webkit-overflow-scrolling:touch}
+  th,td{
+    text-align:left; padding:11px 14px 11px 0;
+    border-bottom:1px solid var(--rule-soft); vertical-align:top;
+  }
+  th{
+    font-size:12px; letter-spacing:.08em; text-transform:uppercase;
+    color:var(--muted); font-weight:600; border-bottom:1px solid var(--rule);
+  }
+  td.num,th.num{
+    font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+    font-variant-numeric:tabular-nums; font-size:13.5px; white-space:nowrap;
+  }
+  tr.bad td{color:var(--brick)}
+
+  .chip{
+    display:inline-block; font-size:12.5px; font-weight:700;
+    padding:2px 9px; border-radius:999px; white-space:nowrap;
+  }
+  .chip.ok{color:var(--pine); background:color-mix(in srgb,var(--pine) 12%,transparent)}
+  .chip.no{color:var(--brick); background:color-mix(in srgb,var(--brick) 12%,transparent)}
+
+  code{
+    font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+    font-size:.88em; background:var(--rule-soft);
+    padding:1.5px 6px; border-radius:5px;
+  }
+
+  ol.qs{counter-reset:q; list-style:none; padding:0; margin:22px 0 0}
+  ol.qs li{
+    counter-increment:q; position:relative; padding:18px 0 18px 46px;
+    border-top:1px solid var(--rule-soft);
+  }
+  ol.qs li::before{
+    content:counter(q); position:absolute; left:0; top:19px;
+    width:28px; height:28px; border-radius:50%;
+    background:var(--ink); color:var(--bg);
+    font-size:13px; font-weight:700; display:grid; place-items:center;
+    font-variant-numeric:tabular-nums;
+  }
+  ol.qs li b{display:block; margin-bottom:4px}
+  ol.qs li span{color:var(--muted); font-size:15px}
+
+  .stack{display:flex; flex-direction:column; gap:10px; margin:20px 0}
+  .row{
+    display:flex; gap:14px; align-items:baseline;
+    padding-bottom:10px; border-bottom:1px solid var(--rule-soft);
+  }
+  .row:last-child{border-bottom:0; padding-bottom:0}
+  .row .t{flex:0 0 96px; font-weight:700; font-size:14.5px}
+  .row .d{color:var(--muted); font-size:15px}
+
+  footer{
+    margin-top:64px; padding-top:24px; border-top:1px solid var(--rule);
+    color:var(--muted); font-size:14px;
+  }
+  :focus-visible{outline:2px solid var(--brick); outline-offset:3px; border-radius:3px}
+</style>
+
+<div class="wrap">
+
+<header>
+  <p class="eyebrow">멘토링 자문 요청</p>
+  <h1>코너가 연달아 나오는 구간에서만<br>차가 트랙을 벗어납니다</h1>
+  <p class="lede">직선도 되고, 코너 하나짜리도 됩니다. 그런데 코너가 두세 개 이어지면 매번 밖으로 밀려 나갑니다. 원인을 하나 짐작하고 있는데, 그 판단이 맞는지 봐주셨으면 합니다.</p>
+</header>
+
+<section>
+  <h2><span class="num">01</span>이 차가 달리는 방식</h2>
+  <p class="sub">한 문장으로: 앞쪽 센서 4개로 도로 가운데를 찾고, 벗어난 만큼 앞바퀴를 꺾습니다.</p>
+
+  <div class="stack">
+    <div class="row"><div class="t">본다</div><div class="d">앞범퍼에 IR 센서 4개가 아래를 향해 있습니다. 검은 도로는 어둡게, 흰 경계선은 밝게 읽힙니다.</div></div>
+    <div class="row"><div class="t">계산한다</div><div class="d">왼쪽 센서가 밝으면 “왼쪽으로 밀렸다”, 오른쪽이 밝으면 “오른쪽으로 밀렸다”. 이걸 −1 ~ +1 숫자 하나로 만듭니다.</div></div>
+    <div class="row"><div class="t">꺾는다</div><div class="d">그 숫자에 비례해서 앞바퀴를 꺾습니다. 조금 벗어나면 살짝, 많이 벗어나면 크게. 최대 36도까지 꺾입니다.</div></div>
+    <div class="row"><div class="t">줄인다</div><div class="d">벗어난 정도가 클수록 속도를 낮춥니다. 코너를 지난 직후에도 잠시 낮게 유지합니다.</div></div>
+  </div>
+
+  <p>제어 자체는 흔한 PID입니다. 다만 이 차 특유의 사정 때문에 두 가지를 얹었습니다. 하나는 <strong>작은 오차엔 부드럽고 큰 오차엔 급격히 세지는 누진 방식</strong>, 다른 하나는 <strong>상황별로 속도 상한을 달리 두는 것</strong>입니다.</p>
+</section>
+
+<section>
+  <h2><span class="num">02</span>지금 상태</h2>
+  <p class="sub">되는 것과 안 되는 것이 명확히 갈립니다.</p>
+
+  <div class="scroll">
+  <table>
+    <thead><tr><th>구간</th><th>결과</th><th>비고</th></tr></thead>
+    <tbody>
+      <tr><td>직선</td><td><span class="chip ok">정상</span></td><td>거의 흔들리지 않고 똑바로 갑니다</td></tr>
+      <tr><td>90도 코너 하나</td><td><span class="chip ok">정상</span></td><td>여유 있게 돕니다</td></tr>
+      <tr><td>정지선</td><td><span class="chip ok">정상</span></td><td>인식하고 1초 정지 후 재출발</td></tr>
+      <tr class="bad"><td>코너 연속 구간</td><td><span class="chip no">이탈</span></td><td>14.5초 주행에 6번 벗어남</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section>
+  <h2><span class="num">03</span>벗어날 때 무슨 일이 일어나는가</h2>
+  <p class="sub">주행 중 0.05초 간격으로 기록한 값입니다. 1초 안에 일어난 일입니다.</p>
+
+  <div class="scroll">
+  <table>
+    <thead>
+      <tr>
+        <th class="num">시각</th><th class="num">벗어난 정도</th>
+        <th class="num">앞바퀴</th><th class="num">속도</th><th>센서 4개</th><th>상황</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td class="num">0.80</td><td class="num">−0.01</td><td class="num">거의 0°</td><td class="num">120</td><td class="num">０ ０ ０ ０</td><td>직선, 한가운데</td></tr>
+      <tr><td class="num">0.85</td><td class="num">−0.40</td><td class="num">−17°</td><td class="num">90</td><td class="num">０ ０ ０ <b>１</b></td><td>오른쪽 끝 센서가 흰선</td></tr>
+      <tr><td class="num">0.95</td><td class="num">−0.54</td><td class="num">−36°</td><td class="num">90</td><td class="num">０ <b>１ １ １</b></td><td>최대로 꺾음</td></tr>
+      <tr><td class="num">1.05</td><td class="num">−0.98</td><td class="num">−36°</td><td class="num">90</td><td class="num">０ ０ <b>１ １</b></td><td>여전히 최대</td></tr>
+      <tr><td class="num">1.10</td><td class="num">−0.21</td><td class="num">−2°</td><td class="num">90</td><td class="num">０ ０ ０ ０</td><td>가운데로 돌아옴</td></tr>
+      <tr class="bad"><td class="num">1.35</td><td class="num">+0.45</td><td class="num">+19°</td><td class="num">90</td><td class="num"><b>１</b> ０ ０ ０</td><td>이번엔 반대쪽으로</td></tr>
+      <tr class="bad"><td class="num">1.45</td><td class="num">+0.00</td><td class="num">+36°</td><td class="num">90</td><td class="num"><b>１ １ １ １</b></td><td>트랙 밖</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <p><strong>한쪽으로 크게 밀림 → 최대로 꺾음 → 반대쪽으로 넘어감 → 이탈.</strong> 여섯 번 모두 같은 패턴입니다. 꺾는 방향은 맞습니다. 다만 너무 세게 꺾어서 반대편까지 튕겨 나갑니다.</p>
+</section>
+
+<section>
+  <h2><span class="num">04</span>짐작하는 원인</h2>
+  <p class="sub">센서를 일렬로 붙여 놓은 것이 급한 곡선에서 문제가 되는 것 같습니다.</p>
+
+  <p>센서 4개는 <strong>119mm짜리 곧은 막대</strong>에 일렬로 붙어 있고, 도로 폭은 <strong>129mm</strong>입니다. 직선에서는 양쪽으로 5mm씩 남습니다. 아슬아슬하지만 들어갑니다.</p>
+
+  <div class="fig-card bleed">
+    <figure style="margin:0">
+      <svg viewBox="0 0 760 150" role="img" aria-label="직선 도로에서는 센서 4개가 모두 검은 도로 안에 들어간다">
+        <rect x="0" y="30" width="760" height="90" fill="var(--road)"/>
+        <rect x="0" y="30" width="760" height="7" fill="var(--edge)"/>
+        <rect x="0" y="113" width="760" height="7" fill="var(--edge)"/>
+        <g fill="var(--edge)">
+          <circle cx="330" cy="75" r="7"/><circle cx="380" cy="75" r="7"/>
+          <circle cx="430" cy="75" r="7"/><circle cx="480" cy="75" r="7"/>
+        </g>
+        <line x1="330" y1="75" x2="480" y2="75" stroke="var(--edge)" stroke-width="2.5"/>
+        <g stroke="var(--brick)" stroke-width="2">
+          <line x1="330" y1="42" x2="330" y2="62"/><line x1="480" y1="42" x2="480" y2="62"/>
+        </g>
+        <text x="405" y="18" text-anchor="middle" fill="var(--muted)" font-size="13"
+              font-family="ui-monospace,Menlo,monospace">센서 막대 119mm</text>
+        <text x="405" y="142" text-anchor="middle" fill="var(--muted)" font-size="13"
+              font-family="ui-monospace,Menlo,monospace">도로 129mm — 양쪽 5mm 여유</text>
+      </svg>
+      <figcaption>직선에서는 4개 모두 검은 도로 위. 정상입니다.</figcaption>
+    </figure>
+  </div>
+
+  <div class="callout key">
+    <h3>그런데 곡선에서는 이야기가 달라집니다</h3>
+    <p>센서 막대는 차 <strong>맨 앞</strong>에 있습니다. 차가 곡선을 돌면 앞부분은 바깥쪽으로 벌어집니다. 곡선이 급할수록 더 벌어집니다.</p>
+    <p style="margin-top:12px">이 구간 곡률로 계산하면 <strong>약 35mm</strong>가 바깥으로 밀립니다. 여유가 5mm뿐인데 35mm가 밀리니, <strong>바깥쪽 센서 1~2개는 자동으로 흰선 위</strong>에 올라갑니다.</p>
+  </div>
+
+  <div class="fig-card bleed">
+    <figure style="margin:0">
+      <svg viewBox="0 0 760 260" role="img" aria-label="곡선에서는 차 앞부분이 바깥으로 벌어져 바깥 센서가 흰선 위에 올라간다">
+        <path d="M 60 250 A 300 300 0 0 1 700 250" fill="none" stroke="var(--road)" stroke-width="88"/>
+        <path d="M 60 250 A 300 300 0 0 1 700 250" fill="none" stroke="none"/>
+        <path d="M 18 250 A 344 344 0 0 1 742 250" fill="none" stroke="var(--edge)" stroke-width="7"/>
+        <path d="M 104 250 A 256 256 0 0 1 656 250" fill="none" stroke="var(--edge)" stroke-width="7"/>
+        <g transform="translate(380,0)">
+          <rect x="-26" y="46" width="52" height="86" rx="7"
+                fill="var(--floor)" stroke="var(--muted)" stroke-width="1.5"/>
+          <line x1="-78" y1="46" x2="78" y2="46" stroke="var(--edge)" stroke-width="2.5"/>
+          <g fill="var(--edge)">
+            <circle cx="-78" cy="46" r="7.5"/><circle cx="-26" cy="46" r="7.5"/>
+            <circle cx="26" cy="46" r="7.5"/><circle cx="78" cy="46" r="7.5"/>
+          </g>
+          <circle cx="-78" cy="46" r="13" fill="none" stroke="var(--brick)" stroke-width="2.5"/>
+          <circle cx="78" cy="46" r="13" fill="none" stroke="var(--brick)" stroke-width="2.5"/>
+          <text x="0" y="26" text-anchor="middle" fill="var(--brick)" font-size="13" font-weight="700"
+                font-family="ui-monospace,Menlo,monospace">바깥 센서가 흰선 위</text>
+        </g>
+        <text x="380" y="248" text-anchor="middle" fill="var(--muted)" font-size="13"
+              font-family="ui-monospace,Menlo,monospace">차 앞부분이 바깥으로 약 35mm 벌어짐</text>
+      </svg>
+      <figcaption>차는 정상적으로 곡선을 따라가는 중입니다. 그런데 센서는 “크게 벗어났다”고 읽습니다.</figcaption>
+    </figure>
+  </div>
+
+  <p>그러면 제어기는 <strong>정상 주행을 “심하게 이탈 중”으로 착각</strong>하고 최대로 꺾습니다. 그 과한 조향이 차를 반대편으로 넘겨버리고, 반대편에서 똑같은 일이 다시 벌어집니다. 03번 표의 좌우 왕복이 이것으로 설명됩니다.</p>
+
+  <p>계산상 센서 막대가 도로 안에 온전히 들어가려면 <strong>곡률반경이 1.2m 이상</strong>이어야 합니다. 이 구간은 그 8분의 1 수준입니다.</p>
+</section>
+
+<section>
+  <h2><span class="num">05</span>시도했다가 되돌린 것</h2>
+  <p class="sub">같은 제안을 다시 받지 않기 위해 적어 둡니다.</p>
+
+  <div class="callout">
+    <h3>코너에서 무조건 최대로 꺾기</h3>
+    <p>“어중간하게 꺾지 말고 확실히 꺾자”는 생각이었습니다. 결과는 <strong>더 나빴습니다</strong> — 최대 조향 사용 비율 61%, 이탈 6회. 과회전이 심해졌습니다. 다만 당시 속도를 함께 낮추지 않았다는 한계가 있었습니다.</p>
+  </div>
+
+  <div class="callout">
+    <h3>코너 진입 때 모터로 제동 걸기</h3>
+    <p>속도를 실제로 줄이려고 넣었는데, <strong>직선에서도 수시로 발동</strong>해서 주행이 뚝뚝 끊겼습니다. 발동 조건을 오차 변화율로 잡은 것이 문제였습니다.</p>
+  </div>
+
+  <p style="color:var(--muted); font-size:15px">참고로 <strong>하드웨어는 수정할 수 없습니다.</strong> 센서 위치를 앞으로 빼거나 서보 링키지를 바꾸는 방법은 쓸 수 없어서, 소프트웨어 안에서 답을 찾아야 합니다.</p>
+</section>
+
+<section>
+  <h2><span class="num">06</span>여쭙고 싶은 것</h2>
+
+  <ol class="qs">
+    <li>
+      <b>04번 진단이 맞습니까?</b>
+      <span>센서 막대 폭이 도로 폭에 육박하는 배치에서, 급곡선의 신호를 이렇게 해석하는 게 타당한지 궁금합니다.</span>
+    </li>
+    <li>
+      <b>정상 주행과 진짜 이탈을 구분할 방법이 있을까요?</b>
+      <span>급곡선에서는 둘 다 “바깥 센서가 흰색”으로 똑같이 보입니다. 센서 4개만으로 구분할 단서가 있는지요.</span>
+    </li>
+    <li>
+      <b>급곡선에서 조향을 어느 정도로 잡아야 할까요?</b>
+      <span>세게 꺾으면 과회전하고, 약하게 하면 진짜 이탈에 대응이 안 됩니다.</span>
+    </li>
+    <li>
+      <b>연속 코너를 미리 알 방법이 없는데, 어떻게 대비해야 할까요?</b>
+      <span>지금은 “코너를 한 번 겪으면 잠시 속도를 낮춰 둔다”는 사후 대응만 하고 있습니다.</span>
+    </li>
+    <li>
+      <b>제어 구조 자체는 적절한가요?</b>
+      <span>사실상 켜짐/꺼짐에 가까운 센서 4개, 앞바퀴 조향, 앞을 못 보는 조건에서 PID가 맞는 선택인지 궁금합니다.</span>
+    </li>
+  </ol>
+</section>
+
+<footer>
+  주행 데이터는 노트북을 유선으로 연결한 상태에서 초당 20회 기록한 값입니다.
+</footer>
+
+</div>

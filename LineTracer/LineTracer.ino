@@ -243,15 +243,42 @@ float LATCH_OUT  = 0.15f;   // 래치 해제 오차
      좌우 속도차만 만든다. 양쪽 다 전진하므로 트랙에서 정상 주행한다.
 
    코너에서 밖으로 밀리면 올리고, 안쪽으로 파고들면 내릴 것. (F / f 키)        */
-float DIFF_GAIN = 0.5f;
+float DIFF_GAIN = 1.0f;
 #define DIFF_MAX      1.0f
-#define INNER_MIN_FWD  90   // 안쪽 바퀴 최소 PWM (명령 속도가 더 낮으면 그쪽을 따름)
+/* 안쪽 바퀴 최소 PWM. 0 이면 최대 조향에서 완전히 멈춘다.
+   한쪽 바퀴가 서면 회전 중심이 그 바퀴로 옮겨가 회전 반경이 절반 이하로 줄어든다
+   (조향 기구가 정하는 117mm -> 안쪽 바퀴 기준 약 50mm). 같은 각도를 도는 데
+   전진하는 거리가 크게 줄어, 방향을 다 바꾸기 전에 코너를 빠져나가는 문제가
+   완화된다. 코너에서 차가 멈칫하면 20~30 으로 올릴 것 (h / H 키).            */
+int INNER_MIN_FWD = 0;
+
+/* 바깥 바퀴 최대 출력 --------------------------------------------------------
+   최대 조향(36도)에서 차의 회전반경은 약 117mm, 뒷바퀴 트레드는 약 100mm 이므로
+   바깥 바퀴가 도는 반경 167mm / 안쪽 67mm -> 기구학적으로 필요한 속도비는 2.5:1.
+   기존 차동(안쪽 90 / 바깥 112 = 1.24:1)은 그 절반도 안 돼서, 모자란 만큼
+   타이어가 옆으로 끌리며 회전을 방해했다. 조향을 최대로 줘도 안 도는 원인.
+   그래서 바깥 바퀴를 조향량에 비례해 이 값까지 끌어올린다.
+       바깥 = 속도 + (OUTER_MAX - 속도) x 조향비율
+   스핀하거나 코너에서 전압 강하로 이상 동작하면 낮출 것 (a / A 키).          */
+int OUTER_MAX = 250;
 
 /* --- 센서 가중치 -----------------------------------------------------------
    바깥(IR1/IR4)은 경계선에서 5mm, 안쪽(IR2/IR3)은 45mm 떨어져 있다.
    안쪽이 반응했다면 훨씬 심각하므로 가중치가 크다.                          */
 #define W_OUT  1.0f      // IR1, IR4
 #define W_IN   1.5f      // IR2, IR3
+
+/* --- 좌우 모터 출력 보정 ----------------------------------------------------
+   좌우 모터의 힘이 달라 직진 시 한쪽으로 밀리는 것을 보정한다.
+       좌 출력 = 명령 x (1 + TRIM)
+       우 출력 = 명령 x (1 - TRIM)
+   엔코더가 없어 속도를 직접 잴 수 없으므로, '직선에서 제어기가 내는 평균 조향값'
+   을 0 에 맞추는 방식으로 조정한다. 차가 왼쪽으로 밀리면 제어기가 오른쪽 조향
+   (st 양수)으로 버티게 되므로, 그때 TRIM 을 올려 왼쪽 모터를 키우면 된다.
+   즉 '직선 평균 st 의 부호'와 'TRIM 을 움직일 방향'이 같다.
+   z / Z 키로 0.01씩 조정하며 NVS 에 저장된다.                                 */
+float TRIM = 0.00f;
+#define TRIM_MAX 0.30f
 
 /* --- 모터 데드존 -----------------------------------------------------------
    Motor_Check 계단식 실측 결과, 양쪽 동시 구동에서는 아주 낮은 PWM 에서도
@@ -348,6 +375,7 @@ float    error = 0, prevError = 0;
 float    integ = 0;
 float    errLP = 0;
 float    dErrF = 0;              // 저역통과한 미분 (노이즈 스파이크 제거)
+int      lastESign = 0;          // 마지막으로 0 이 아니었던 오차 부호 (적분 리셋 판정용)
 int      lastSteer = 0;          // 마지막 조향 us (중립 기준 상대값)
 int      lastBase  = 0;
 int      lastDir   = 1;          // +1 = 왼쪽으로 밀림, -1 = 오른쪽으로 밀림
@@ -415,14 +443,14 @@ void steerRel(int rel) {
 /* ------------------------------ 구동 ------------------------------------ */
 // v > 0 전진, v < 0 후진, 0 정지
 void driveL(int v) {
-  int d = abs(v);
+  int d = (int)(abs(v) * (1.0f + TRIM));   // 좌우 출력 보정
   if (d > 0) d = map(d, 1, PWM_MAX, PWM_DEADZONE_L, PWM_MAX);   // 데드존 보정
   d = constrain(d, 0, PWM_MAX);
   pwmW(PIN_L_IN1, CH_L1, v < 0 ? d : 0);
   pwmW(PIN_L_IN2, CH_L2, v > 0 ? d : 0);
 }
 void driveR(int v) {
-  int d = abs(v);
+  int d = (int)(abs(v) * (1.0f - TRIM));   // 좌우 출력 보정
   if (d > 0) d = map(d, 1, PWM_MAX, PWM_DEADZONE_R, PWM_MAX);
   d = constrain(d, 0, PWM_MAX);
   pwmW(PIN_R_IN1, CH_R1, v < 0 ? d : 0);
@@ -434,13 +462,14 @@ void driveR(int v) {
 void driveRear(int v, int steerRelUs) {
   float f    = (float)steerRelUs / (float)STEER_MAX;      // -1 ~ +1
   float gain = min(DIFF_GAIN, DIFF_MAX);
-  int   d    = (int)(v * gain * fabs(f) * 0.5f);          // 절반씩 나눠 적용
-  // 안쪽 바퀴 하한은 '명령 속도'를 넘을 수 없다. 넘게 두면 저속 주행 시
-  // 하한이 명령값보다 높아져 감속 자체가 무시되고, 안쪽이 바깥보다 빨라져
-  // 차동이 거꾸로 걸린다.
-  int   floorV = min(INNER_MIN_FWD, v);
-  int   inner = max(v - d, floorV);
-  int   outer = min(PWM_MAX, v + d);
+  // 안쪽 바퀴는 조향량에 비례해 감속한다. DIFF_GAIN 1.0 이면 최대 조향에서 정지.
+  // 하한은 '명령 속도'를 넘을 수 없다 - 넘게 두면 저속 주행 시 감속이 무시되고
+  // 안쪽이 바깥보다 빨라져 차동이 거꾸로 걸린다.
+  int   inner = (int)(v * (1.0f - gain * fabs(f)));
+  inner = max(inner, min(INNER_MIN_FWD, v));
+  // 바깥 바퀴는 조향량에 비례해 OUTER_MAX 까지 끌어올린다 (위 주석의 기구학 참고)
+  int   outer = v + (int)((OUTER_MAX - v) * fabs(f));
+  outer = constrain(outer, v, PWM_MAX);
   if (steerRelUs > 0) { driveL(outer); driveR(inner); }   // 우회전 -> 우측이 안쪽
   else                { driveL(inner); driveR(outer); }   // 좌회전 -> 좌측이 안쪽
 }
@@ -458,7 +487,8 @@ void resetControl() {
   prevError = 0; integ = 0; errLP = 0;
   latchDir = 0; latchHighSince = 0; latchLowSince = 0;
   for (int i = 0; i < CHIC_N; i++) flipTimes[i] = 0;
-  flipIdx = 0; prevSign = 0; chicane = false; chicUntil = 0; cornerUntil = 0; dErrF = 0;
+  flipIdx = 0; prevSign = 0; chicane = false; chicUntil = 0; cornerUntil = 0;
+  dErrF = 0; lastESign = 0;
 }
 
 /* ------------------------------ 센서 ------------------------------------ */
@@ -620,10 +650,22 @@ void runDrive() {
   float dErr = error - prevError;
   dErrF = dErrF * (1.0f - DERR_LP) + dErr * DERR_LP;   // 노이즈 스파이크 제거
 
-  // 오차 부호가 뒤집혔다 = 연속 코너의 방향 전환. 이전 굽이에서 상한까지 쌓인
-  // 적분이 새 방향 조향을 방해한다(계산상 0.375초 동안 반대로 밀어냄).
-  // 전환 순간 즉시 해제해서 반대 조향이 곧바로 최대로 걸리게 한다.
-  if (error * prevError < 0.0f) integ = 0.0f;
+  // 오차 부호가 뒤집혔다 = 코너 탈출 또는 연속 코너의 방향 전환. 이전 굽이에서
+  // 상한까지 쌓인 적분이 새 방향 조향을 방해하므로 즉시 해제한다.
+  //
+  // ★ 부호 '곱'으로 판정하면 안 된다. 데드밴드(중앙 ±5mm)에서는 오차가 정확히
+  //   0.000 이라 곱이 0 이 되고, < 0 조건에 걸리지 않는다. 실제 주행은
+  //   1100(e=+1.0) -> 0000(e=0.00) -> 0001(e=-0.4) 처럼 반드시 0 을 거치므로
+  //   리셋이 한 번도 발동하지 않았다. 그 결과 코너에서 쌓인 적분(최대 0.30,
+  //   조향 기여 66us)이 탈출 후에도 남아 조향이 절반만 풀리고, 차가 계속 돌아
+  //   반대편(0011)까지 넘어갔다.
+  //
+  //   그래서 '마지막으로 0 이 아니었던 부호'를 따로 기억해 비교한다.
+  int esign = (error > 0.02f) ? 1 : (error < -0.02f ? -1 : 0);
+  if (esign != 0) {
+    if (lastESign != 0 && esign != lastESign) integ = 0.0f;
+    lastESign = esign;
+  }
 
   integ *= I_LEAK;
   if (fabs(error) > I_BAND) integ += error * I_RATE / LOOP_HZ;
@@ -958,6 +1000,7 @@ void saveCalib() {
   prefs.putBytes("blk2", IR_BLACK, sizeof(IR_BLACK));
   prefs.putBytes("wht2", IR_WHITE, sizeof(IR_WHITE));
   prefs.putInt("trim", steerCenter);
+  prefs.putFloat("mtrim", TRIM);
   prefs.end();
 }
 
@@ -968,7 +1011,8 @@ void loadCalib() {
     prefs.getBytes("wht2", IR_WHITE, sizeof(IR_WHITE));
     Serial.println(F("(저장된 캘리브레이션 값 로드)"));
   }
-  if (prefs.isKey("trim")) steerCenter = prefs.getInt("trim", STEER_CENTER_DEF);
+  if (prefs.isKey("trim"))  steerCenter = prefs.getInt("trim", STEER_CENTER_DEF);
+  if (prefs.isKey("mtrim")) TRIM = prefs.getFloat("mtrim", 0.0f);
   prefs.end();
 }
 
@@ -1029,6 +1073,12 @@ void handleSerial() {
       case ']': LATCH_IN = min(0.90f, LATCH_IN + 0.05f); printCfg(); break;
       case '[': LATCH_IN = max(0.05f, LATCH_IN - 0.05f); printCfg(); break;
       case 'n': LATCH_ON = !LATCH_ON; printCfg(); break;
+      case 'A': OUTER_MAX = min(255, OUTER_MAX + 10); printCfg(); break;
+      case 'a': OUTER_MAX = max(100, OUTER_MAX - 10); printCfg(); break;
+      case 'H': INNER_MIN_FWD = min(120, INNER_MIN_FWD + 10); printCfg(); break;
+      case 'h': INNER_MIN_FWD = max(0, INNER_MIN_FWD - 10); printCfg(); break;
+      case 'Z': TRIM = min( TRIM_MAX, TRIM + 0.01f); saveCalib(); printCfg(); break;
+      case 'z': TRIM = max(-TRIM_MAX, TRIM - 0.01f); saveCalib(); printCfg(); break;
       case 'Y': V_CHICANE = min(V_MAX, V_CHICANE + 5); printCfg(); break;
       case 'y': V_CHICANE = max(40, V_CHICANE - 5); printCfg(); break;
       case 'W': V_CORNER = min(V_MAX, V_CORNER + 5); printCfg(); break;
@@ -1068,8 +1118,10 @@ void printCfg() {
                 V_MAX, V_MIN, KP, KD, KI, K_SLOW, K_PROG);
   Serial.printf("[조향] 중립 %d us  가동 +-%d us  뒷바퀴차동 %.2f\n",
                 steerCenter, STEER_MAX, DIFF_GAIN);
-  Serial.printf("[뒷바퀴차동] %.2f  (안쪽 최소 전진 %d - 양쪽 다 전진 유지)\n",
-                DIFF_GAIN, INNER_MIN_FWD);
+  Serial.printf("[모터보정] TRIM %+.2f  (좌 x%.2f / 우 x%.2f)\n",
+                TRIM, 1.0f+TRIM, 1.0f-TRIM);
+  Serial.printf("[뒷바퀴차동] %.2f  안쪽하한 %d  바깥최대 %d\n",
+                DIFF_GAIN, INNER_MIN_FWD, OUTER_MAX);
   Serial.printf("[조향래치] %s  진입 %.2f / 해제 %.2f  (현재 %s)\n",
                 LATCH_ON ? "ON" : "OFF", LATCH_IN, LATCH_OUT,
                 latchDir == 0 ? "-" : (latchDir > 0 ? "우 고정" : "좌 고정"));
