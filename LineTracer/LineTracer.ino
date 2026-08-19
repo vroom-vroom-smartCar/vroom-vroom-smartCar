@@ -1,5 +1,6 @@
 /* ============================================================================
-   Edu Car (ESP32) - 자율주행 라인트레이싱  v2.0  (앞바퀴 조향)
+   Edu Car (ESP32) - 자율주행 라인트레이싱  v2.1-hairpin-prebrake
+   // 일반: L220/R132, 헤어핀 4패턴 진입시 양쪽 1,1 선제동 후 피벗 턴
    ----------------------------------------------------------------------------
    차량 : 앞바퀴 조향(서보) + 뒷바퀴 2WD 구동
    트랙 : 검은 도로(폭 129mm) + 양쪽 흰색 경계선, 중간중간 흰색 정지선(세로 24mm)
@@ -46,8 +47,6 @@ const int IR_PIN[4] = { 35, 34, 39, 36 };   // 좌 -> 우
 #define PIN_R_IN1  13     // 우 뒷모터 : PWM 걸면 후진
 #define PIN_R_IN2  27     // 우 뒷모터 : PWM 걸면 전진
 #define PIN_STEER  16     // 조향 서보 (서보1)  <- Servo_Check 확인
-#define PIN_TRIG   32     // 초음파 TRIG
-#define PIN_ECHO   23     // 초음파 ECHO
 #define PIN_LED1   33
 #define PIN_LED2   17
 #define PIN_BTN    0
@@ -60,14 +59,15 @@ int IR_WHITE[4] = {   54,   51,   47,   46 };   // 흰선/밝은 표면 위
 
 /* ==================== 조향 서보 (Servo_Check 결과) ======================= */
 // 부호 규약 : +us = 우회전, -us = 좌회전
-#define STEER_CENTER_DEF 1540   // 직진 (실측)
-#define STEER_MECH_L     1120   // 좌 기계 한계 (-420)
-#define STEER_MECH_R     1960   // 우 기계 한계 (+420)
-// Servo_Check 재측정 결과 ±420us(약 38도)까지 간다. 이전에 ±240(22도)로 알았던 것은
-// 측정을 보수적으로 멈춘 값이었다. 가동범위가 75% 늘었고, 최소 회전반경은
-// 휠베이스/tan(36도) = 휠베이스 x 1.38 로 이전(x2.54) 대비 약 45% 줄어든다.
-// 기계 한계에 계속 힘을 주면 서보가 타므로 25us 마진을 남긴다.
-#define STEER_MAX         395   // 중립에서 좌우로 쓸 최대 us (약 36도)
+#define STEER_CENTER_DEF 1595   // 직진 기준: 기존 1540에서 +55us(약 +5도) 우측 보정
+#define STEER_MECH_L     1120   // 좌 기계 한계
+#define STEER_MECH_R     1960   // 우 기계 한계
+// 기존 STEER_CENTER=1540, STEER_MAX=395일 때 실제 최대 펄스는 1145 / 1935us였다.
+// 중립만 1595로 옮기면서 이 "잘 되던 실제 끝점"은 그대로 보존한다.
+// 따라서 새 중립 기준 상대 조향범위는 좌 -450us / 우 +340us가 된다.
+// (1145 = 1595-450, 1935 = 1595+340). 기계 한계 1120/1960에도 25us 마진 유지.
+#define STEER_MAX_L       450   // 좌 최대: 1595 -> 1145us
+#define STEER_MAX_R       340   // 우 최대: 1595 -> 1935us
 
 /* ========================================================================
    ▼▼▼ 튜닝 상수 — 대회장에서는 여기만 만지면 됩니다 ▼▼▼
@@ -82,32 +82,6 @@ int IR_WHITE[4] = {   54,   51,   47,   46 };   // 흰선/밝은 표면 위
 //    책상 위에서 USB 를 꽂을 때는 바퀴를 띄우거나 카운트다운 중 BOOT 를 누를 것.
 #define AUTOSTART_MS 2000
 
-/* --- 손 감지 출발/정지 (초음파) --------------------------------------------
-   초음파 센서 앞을 손으로 가리고 있다가 떼면 출발하고, 다시 손을 대면 멈춘다.
-   손이 있다/없다가 HAND_MS 동안 유지돼야 상태 변화로 인정한다 (오검출 방지).
-
-   초음파 측정은 echo 펄스를 기다리는 동안 잠시 멈추므로(최대 2ms) 제어 주기에
-   부담을 주지 않도록 20Hz 로만 읽는다. 제어 루프에는 밀림 재동기화가 있어
-   이 정도 지연은 흡수된다.
-
-   손 제어를 쓰면 자동 출발은 건너뛴다 (차가 혼자 나가면 안 되므로).          */
-bool  HAND_MODE = true;      // m 키로 on/off
-int   HAND_CM   = 15;        // 이 거리(cm) 안이면 '손이 있다'  (u/U 키)
-/* 실측: 손을 대면 5~12cm, 떼면 34~38cm 로 뚜렷하게 갈린다. 15cm 면 손은 확실히
-   잡고 배경은 확실히 거른다.
-   ※ 센서에 손을 2cm 이내로 바짝 붙이면 감지되지 않는다. HC-SR04 는 최소 측정거리가
-     약 2cm 여서, 그보다 가까우면 손을 무시하고 그 너머 배경을 측정한다.
-     손은 5~15cm 정도 띄워서 대야 한다.                                        */
-#define HAND_MS       150    // 상태 변화 인정에 필요한 지속 시간
-#define US_PERIOD_MS   80    // 초음파 측정 주기 (HC-SR04 권장 간격 60ms 이상)
-/* pulseIn 의 타임아웃은 '에코가 올라오기를 기다리는 시간'까지 포함한다.
-   HC-SR04 는 트리거 후 에코가 뜨기까지 지연이 있어서, 그 지연이 타임아웃을
-   넘으면 가까운 물체도 측정에 실패한다(실측: 2000us 로는 전부 -1).
-   그렇다고 타임아웃만 키우면 물체가 없을 때마다 그 시간만큼 제어 루프가 멈춘다.
-   그래서 '에코 대기'와 '펄스 길이'를 분리해 각각 따로 제한한다.              */
-#define US_WAIT_US   5000    // 에코 상승 대기 상한 (없으면 응답 없음으로 판정)
-#define US_ECHO_US   1400    // 펄스 길이 상한 = 약 24cm. 손 감지에는 충분
-
 /* --- 속도 (= 실제 PWM 0~255) ----------------------------------------------
    데드존 매핑을 제거했으므로 이 값이 곧 모터에 나가는 PWM 이다. 환산이 없다.
 
@@ -115,8 +89,20 @@ int   HAND_CM   = 15;        // 이 거리(cm) 안이면 '손이 있다'  (u/U �
      앞바퀴를 36도까지 꺾으면 타이어가 심하게 끌려서 직선보다 부하가 훨씬 크다.
      직선에서 도는 출력이라도 코너에서는 못 이기고 멈춘다(실주행으로 확인).
      그래서 코너 최저 출력을 넉넉히 잡는다. 코너에서 멈추면 더 올릴 것.       */
-int V_MAX  = 220;   // 직선 최고속. 코너 상한(V_CORNER/V_CHICANE)은 별도로 걸린다
-int V_MIN  = 130;
+int V_MAX  = 120;
+int V_MIN  = 90;
+
+/* --- 사용자 고정 주행 출력 ---------------------------------------------------
+   일반 주행은 왼쪽 PWM만 설정한다.
+   오른쪽은 항상 왼쪽의 60%로 자동 계산한다.
+     예) L=220 -> R=132, L=240 -> R=144, L=255 -> R=153
+
+   헤어핀 4패턴(1100/1110/0011/0111)은 사전 정지 없이 즉시 턴한다.
+   안쪽 바퀴를 H-브리지 1,1 능동 브레이크로 잡고, 바깥 바퀴만 최고 PWM으로 구동한다.
+   1100/0011은 성공 코드의 PID 조향을 그대로 쓰고, 1110/0111은 직전 조향을 유지한다. */
+#define RUN_PWM_L 220
+#define RUN_PWM_R ((RUN_PWM_L * 60 + 50) / 100)  // L의 60%, 정수 반올림
+#define HAIRPIN_PWM 255          // 1100/1110/0011/0111에서 바깥쪽 구동 바퀴 최고 PWM
 
 /* --- 정지선 번호 기반 저속 구간 -------------------------------------------
    정지선은 이 트랙에서 유일하게 안정적으로 인식되는 지형지물이라, 세어 두면
@@ -130,7 +116,7 @@ int V_MIN  = 130;
 //    엉뚱한 곳에서 느려지고 정작 필요한 곳은 빠르게 진입한다. 전 구간을 같은
 //    조건으로 통과시킨 뒤, 랩타임을 줄이는 단계에서 실제 번호를 확인해 넣을 것.
 const int SLOW_AFTER_STOP[] = { 0 };
-int V_SLOW = 190;             // 저속 구간 최고속도
+int V_SLOW = 115;             // 저속 구간 최고속도
 
 // 복귀 조건: 최소 시간이 지났고 + 저역통과 오차가 충분히 낮아졌을 때(= 굽이 통과).
 // 굽이 사이 짧은 직선에서 성급히 복귀하지 않도록 최소 시간을 둔다.
@@ -161,7 +147,7 @@ float KI     = 220.0f;   // 평탄구간 탈출력. 복귀가 굼뜨면 올릴 �
    고정된다(실측). 선형 비례로는 그 구간에서 350*0.4=140us(13도) 밖에 안 나와
    최대 조향 21.5도의 60% 만 쓰게 되고, 코너에서 그대로 밀려난다.
    조향 = KP * error * (1 + K_PROG * |error|) 로 누진시킨다.
-   K_PROG 3.0 / KP 150 (STEER_MAX 395 기준):
+   K_PROG 3.0 / KP 150 (기존 STEER_MAX 395 시절 계산 예):
        error 0.2 ->  48us ( 4.3도)   직선 스침 - 부드럽게
        error 0.4 -> 132us (12.0도)   바깥 센서 포화
        error 0.6 -> 252us (22.8도)   코너
@@ -207,7 +193,7 @@ float K_SLOW = 60.0f;
    단독 코너 뒤에도 이 시간만큼 느려지므로 랩타임을 조금 잃는 것이 대가다.     */
 #define CORNER_ERR      0.35f   // 이 오차를 넘으면 '코너를 겪었다'로 판정
 #define CORNER_HOLD_MS   1800   // 그 이후 속도 상한을 낮게 유지할 시간
-int V_CORNER = 150;             // 코너 직후 구간 속도 상한
+int V_CORNER = 95;              // 코너 직후 구간 속도 상한
 
 /* --- 연속 코너(지그재그) 감지 ------------------------------------------------
    단일 코너는 통과 후 직선에서 자세를 회복할 여유가 있지만, 90도 코너가 연달아
@@ -221,7 +207,7 @@ int V_CORNER = 150;             // 코너 직후 구간 속도 상한
 #define CHIC_ERR     0.30f   // 이 크기를 넘는 오차만 부호 전환으로 센다 (노이즈 배제)
 #define CHIC_WIN_MS   1600   // 관찰 창
 #define CHIC_FLIPS       2   // 창 안에 이만큼 전환되면 연속 코너로 판정
-int V_CHICANE = 135;         // 연속 코너 구간 속도 상한 (V_MIN 보다 낮게)
+int V_CHICANE = 85;          // 연속 코너 구간 속도 상한 (V_MIN 보다 낮게)
 /* 판정은 '두 번째 전환' 이후에야 켜지므로 그대로 두면 굽이마다 껐다 켜졌다 한다.
    한 번 발동하면 이만큼 유지해서 구간 전체를 낮은 속도로 통과시킨다. */
 #define CHIC_HOLD_MS  2500
@@ -271,24 +257,9 @@ float LATCH_OUT  = 0.15f;   // 래치 해제 오차
      좌우 속도차만 만든다. 양쪽 다 전진하므로 트랙에서 정상 주행한다.
 
    코너에서 밖으로 밀리면 올리고, 안쪽으로 파고들면 내릴 것. (F / f 키)        */
-float DIFF_GAIN = 1.0f;
+float DIFF_GAIN = 0.5f;
 #define DIFF_MAX      1.0f
-/* 안쪽 바퀴 최소 PWM. 0 이면 최대 조향에서 완전히 멈춘다.
-   한쪽 바퀴가 서면 회전 중심이 그 바퀴로 옮겨가 회전 반경이 절반 이하로 줄어든다
-   (조향 기구가 정하는 117mm -> 안쪽 바퀴 기준 약 50mm). 같은 각도를 도는 데
-   전진하는 거리가 크게 줄어, 방향을 다 바꾸기 전에 코너를 빠져나가는 문제가
-   완화된다. 코너에서 차가 멈칫하면 20~30 으로 올릴 것 (h / H 키).            */
-int INNER_MIN_FWD = 0;
-
-/* 바깥 바퀴 최대 출력 --------------------------------------------------------
-   최대 조향(36도)에서 차의 회전반경은 약 117mm, 뒷바퀴 트레드는 약 100mm 이므로
-   바깥 바퀴가 도는 반경 167mm / 안쪽 67mm -> 기구학적으로 필요한 속도비는 2.5:1.
-   기존 차동(안쪽 90 / 바깥 112 = 1.24:1)은 그 절반도 안 돼서, 모자란 만큼
-   타이어가 옆으로 끌리며 회전을 방해했다. 조향을 최대로 줘도 안 도는 원인.
-   그래서 바깥 바퀴를 조향량에 비례해 이 값까지 끌어올린다.
-       바깥 = 속도 + (OUTER_MAX - 속도) x 조향비율
-   스핀하거나 코너에서 전압 강하로 이상 동작하면 낮출 것 (a / A 키).          */
-int OUTER_MAX = 255;
+#define INNER_MIN_FWD  90   // 안쪽 바퀴 최소 PWM (명령 속도가 더 낮으면 그쪽을 따름)
 
 /* --- 센서 가중치 -----------------------------------------------------------
    바깥(IR1/IR4)은 경계선에서 5mm, 안쪽(IR2/IR3)은 45mm 떨어져 있다.
@@ -305,7 +276,7 @@ int OUTER_MAX = 255;
    (st 양수)으로 버티게 되므로, 그때 TRIM 을 올려 왼쪽 모터를 키우면 된다.
    즉 '직선 평균 st 의 부호'와 'TRIM 을 움직일 방향'이 같다.
    z / Z 키로 0.01씩 조정하며 NVS 에 저장된다.                                 */
-float TRIM = 0.20f;   // 실측: 왼쪽 모터가 확연히 느림 -> 왼쪽만 증폭 (직선 220 -> 255)
+float TRIM = 0.00f;
 #define TRIM_MAX 0.30f
 
 /* --- 모터 데드존 -----------------------------------------------------------
@@ -330,16 +301,8 @@ float TRIM = 0.20f;   // 실측: 왼쪽 모터가 확연히 느림 -> 왼쪽만 
              30.8mm > 24mm 가 되어 4채널 동시 감지가 아예 불가능해진다.)      */
 #define SKEW_MS       70
 #define CONFIRM_MS    12     // 안쪽 쌍 밝음이 이만큼 지속돼야 확정
-/* 대회 규정 정지 동작
-     1) 정지선 감지  2) 정지  3) LED ON 0.5s -> OFF 0.5s -> ON 0.5s -> OFF  4) 출발
-   ※ 정지 시 중립(속도 0)으로 두지 않고 전진과 후진을 같은 크기로 동시에 준다.
-   ※ 정지가 '완료된 뒤에' LED 가 켜져야 한다. 감속 중에 켜지면 인정되지 않으므로
-     LED 를 켜기 전에 BRAKE_MS 만큼 제동 구간을 먼저 둔다.
-   ※ 제동은 LED 시퀀스 내내 유지한다. 예전처럼 중간에 풀면(프리휠) 1.5초 동안
-     남은 관성이나 바닥 기울기로 차가 조금씩 밀린다.                          */
-#define BRAKE_DUTY   100     // 규정: 전진·후진 동시에 이 값으로 제동
-#define BRAKE_MS     300     // LED 점등 전 정지 완료 보장 구간
-#define STOP_LED_MS  500     // LED ON/OFF 각 단계 길이
+#define STOP_MS     1000     // 정지 유지 시간 (대회 규정 1초)
+#define BRAKE_MS      80     // 정지 직전 브레이크 (관성으로 선을 넘지 않게)
 /* 재출발 후 '방금 멈춘 그 선'을 다시 감지하지 않기 위한 차단.
    시간이 아니라 상태로 판단한다 — 안쪽 센서가 한 번 어두워지면(= 그 선을 벗어나면)
    즉시 감지를 재개한다. 시간으로 걸면(예전 500ms) 다음 정지선이 40cm 안에 있을 때
@@ -424,6 +387,9 @@ int      prevSign = 0;
 bool     chicane  = false;
 uint32_t chicUntil = 0;
 uint32_t cornerUntil = 0;   // 코너 직후 감속 유지 종료 시각
+
+// 헤어핀 진입 전 양쪽 능동 브레이크 상태
+
 int      latchDir      = 0;    // 조향 래치 : 0 없음, +1 우, -1 좌
 uint32_t latchHighSince = 0;   // 진입 조건 지속 시작 시각
 uint32_t latchLowSince  = 0;   // 해제 조건 지속 시작 시각
@@ -437,7 +403,6 @@ float    errBeforeBright  = 0;
 uint32_t stopPhaseEnd = 0;
 int      stopPhase    = 0;
 int      stopCount    = 0;       // 전원 ON 이후 통과한 정지선 번호
-bool     stopLedOn    = false;   // 정지선 LED 시퀀스 상태
 bool     slowZone     = false;   // 저속 구간 주행 중
 uint32_t slowMinEnd   = 0;
 uint32_t slowMaxEnd   = 0;
@@ -449,11 +414,6 @@ uint32_t tLoop = 0, tTelem = 0;
 bool     btnPrev = HIGH;
 uint32_t tBtn = 0;
 uint32_t autostartAt = 0;
-bool     handPresent = false;    // 디바운스된 '손 있음' 상태
-bool     handRaw     = false;    // 직전 원시 측정
-uint32_t handSince   = 0;        // 원시 상태가 바뀐 시각
-bool     handArmed   = false;    // 손을 한 번 봤음 -> 떼면 출발
-uint32_t tUS         = 0;
 
 Preferences prefs;
 
@@ -475,8 +435,9 @@ inline void pwmW(uint8_t pin, uint8_t ch, uint32_t d) {
 
 /* ------------------------------ 조향 ------------------------------------ */
 // rel : 중립 기준 상대 us. + 우회전 / - 좌회전
+// 새 중립 1595 기준으로 좌/우 허용량이 다르므로 방향별로 따로 클램프한다.
 void steerRel(int rel) {
-  rel = constrain(rel, -STEER_MAX, STEER_MAX);
+  rel = constrain(rel, -STEER_MAX_L, STEER_MAX_R);
   int us = constrain(steerCenter + rel, STEER_MECH_L, STEER_MECH_R);
   pwmW(PIN_STEER, CH_SV, (uint32_t)((float)us * 65536.0f / 20000.0f + 0.5f));
   lastSteer = rel;
@@ -485,132 +446,72 @@ void steerRel(int rel) {
 /* ------------------------------ 구동 ------------------------------------ */
 // v > 0 전진, v < 0 후진, 0 정지
 void driveL(int v) {
-  // 보정은 약한 쪽만 키운다. 강한 쪽을 깎으면 그쪽 최대 출력이 줄어
-  // 반대 방향 코너에서 손해를 본다. TRIM>0 이면 좌측만 증폭.
-  int d = (int)(abs(v) * (TRIM > 0 ? 1.0f + TRIM : 1.0f));
+  int d = (int)(abs(v) * (1.0f + TRIM));   // 좌우 출력 보정
   if (d > 0) d = map(d, 1, PWM_MAX, PWM_DEADZONE_L, PWM_MAX);   // 데드존 보정
   d = constrain(d, 0, PWM_MAX);
   pwmW(PIN_L_IN1, CH_L1, v < 0 ? d : 0);
   pwmW(PIN_L_IN2, CH_L2, v > 0 ? d : 0);
 }
 void driveR(int v) {
-  int d = (int)(abs(v) * (TRIM < 0 ? 1.0f - TRIM : 1.0f));   // 우측은 TRIM<0 일 때만 증폭
+  int d = (int)(abs(v) * (1.0f - TRIM));   // 좌우 출력 보정
   if (d > 0) d = map(d, 1, PWM_MAX, PWM_DEADZONE_R, PWM_MAX);
   d = constrain(d, 0, PWM_MAX);
   pwmW(PIN_R_IN1, CH_R1, v < 0 ? d : 0);
   pwmW(PIN_R_IN2, CH_R2, v > 0 ? d : 0);
 }
 
+// 최종 PWM을 그대로 넣는 전진 함수. RUN_PWM_L/R에는 TRIM을 다시 곱하지 않는다.
+void driveLRawFwd(int d) {
+  d = constrain(d, 0, PWM_MAX);
+  pwmW(PIN_L_IN1, CH_L1, 0);
+  pwmW(PIN_L_IN2, CH_L2, d);
+}
+void driveRRawFwd(int d) {
+  d = constrain(d, 0, PWM_MAX);
+  pwmW(PIN_R_IN1, CH_R1, 0);
+  pwmW(PIN_R_IN2, CH_R2, d);
+}
+
+// H-브리지 IN1=1, IN2=1 능동 브레이크. 코스팅(0,0)이 아니라 바퀴를 즉시 잡는다.
+void brakeLActive() {
+  pwmW(PIN_L_IN1, CH_L1, PWM_MAX);
+  pwmW(PIN_L_IN2, CH_L2, PWM_MAX);
+}
+void brakeRActive() {
+  pwmW(PIN_R_IN1, CH_R1, PWM_MAX);
+  pwmW(PIN_R_IN2, CH_R2, PWM_MAX);
+}
+
+void driveFixedRun() {
+  driveLRawFwd(RUN_PWM_L);
+  driveRRawFwd(RUN_PWM_R);
+}
+
 // 좌우 뒷바퀴 구동. 바깥은 올리고 안쪽은 내려 회두 모멘트를 만든다.
 // 안쪽도 반드시 전진을 유지한다 (이 트랙은 양쪽 다 밀어야 차가 움직임).
 void driveRear(int v, int steerRelUs) {
-  float f    = (float)steerRelUs / (float)STEER_MAX;      // -1 ~ +1
+  // 좌/우 최대 조향량이 다르므로 해당 방향의 최대값으로 정규화한다.
+  float steerMaxDir = (steerRelUs >= 0) ? (float)STEER_MAX_R : (float)STEER_MAX_L;
+  float f = (steerMaxDir > 0.0f) ? (float)steerRelUs / steerMaxDir : 0.0f;
+  f = constrain(f, -1.0f, 1.0f);
   float gain = min(DIFF_GAIN, DIFF_MAX);
-  // 안쪽 바퀴는 조향량에 비례해 감속한다. DIFF_GAIN 1.0 이면 최대 조향에서 정지.
-  // 하한은 '명령 속도'를 넘을 수 없다 - 넘게 두면 저속 주행 시 감속이 무시되고
-  // 안쪽이 바깥보다 빨라져 차동이 거꾸로 걸린다.
-  int   inner = (int)(v * (1.0f - gain * fabs(f)));
-  inner = max(inner, min(INNER_MIN_FWD, v));
-  // 바깥 바퀴는 조향량에 비례해 OUTER_MAX 까지 끌어올린다 (위 주석의 기구학 참고)
-  int   outer = v + (int)((OUTER_MAX - v) * fabs(f));
-  outer = constrain(outer, v, PWM_MAX);
+  int   d    = (int)(v * gain * fabs(f) * 0.5f);          // 절반씩 나눠 적용
+  // 안쪽 바퀴 하한은 '명령 속도'를 넘을 수 없다. 넘게 두면 저속 주행 시
+  // 하한이 명령값보다 높아져 감속 자체가 무시되고, 안쪽이 바깥보다 빨라져
+  // 차동이 거꾸로 걸린다.
+  int   floorV = min(INNER_MIN_FWD, v);
+  int   inner = max(v - d, floorV);
+  int   outer = min(PWM_MAX, v + d);
   if (steerRelUs > 0) { driveL(outer); driveR(inner); }   // 우회전 -> 우측이 안쪽
   else                { driveL(inner); driveR(outer); }   // 좌회전 -> 좌측이 안쪽
 }
 
 void motorsOff() { driveL(0); driveR(0); }
 
-// 대회 규정 제동 : 전진과 후진을 같은 크기(BRAKE_DUTY)로 동시에 준다.
-// 두 입력이 같은 전위가 되어 모터가 단락되고, 회전이 강하게 제동된다.
-// 정지 후에는 역기전력이 없어 전류가 거의 흐르지 않으므로 계속 유지해도 된다.
-void motorsBrakeHold() {
-  pwmW(PIN_L_IN1, CH_L1, BRAKE_DUTY); pwmW(PIN_L_IN2, CH_L2, BRAKE_DUTY);
-  pwmW(PIN_R_IN1, CH_R1, BRAKE_DUTY); pwmW(PIN_R_IN2, CH_R2, BRAKE_DUTY);
-}
-
 // H브리지 양쪽 HIGH = 단락 브레이크. 관성 제거용.
 void motorsBrake() {
   pwmW(PIN_L_IN1, CH_L1, PWM_MAX); pwmW(PIN_L_IN2, CH_L2, PWM_MAX);
   pwmW(PIN_R_IN1, CH_R1, PWM_MAX); pwmW(PIN_R_IN2, CH_R2, PWM_MAX);
-}
-
-/* ------------------------ 손 감지 (초음파) ------------------------------- */
-// 거리(cm). 측정 실패(범위 밖)면 -1.
-long readUltrasonicCm() {
-  digitalWrite(PIN_TRIG, LOW);  delayMicroseconds(3);
-  digitalWrite(PIN_TRIG, HIGH); delayMicroseconds(10);
-  digitalWrite(PIN_TRIG, LOW);
-
-  uint32_t t0 = micros();
-  while (digitalRead(PIN_ECHO) == LOW) {            // 에코 상승 대기
-    if (micros() - t0 > US_WAIT_US) return -1;      // 응답 자체가 없음
-  }
-  uint32_t tRise = micros();
-  while (digitalRead(PIN_ECHO) == HIGH) {           // 펄스 길이 측정
-    if (micros() - tRise > US_ECHO_US) return -1;   // 감지 범위 밖
-  }
-  return (long)((micros() - tRise) / 58);           // 왕복 시간 -> 편도 cm
-}
-
-/* 초음파 진단 : 핀맵의 TRIG/ECHO 배정이 맞는지 확인한다.
-   IR 센서가 핀맵과 좌우 반대였던 전례가 있어 초음파도 뒤바뀌었을 수 있다.
-   A안(TRIG32/ECHO23)과 B안(TRIG23/ECHO32)을 번갈아 시도하며 원시 펄스폭을 찍는다.
-   타임아웃을 30ms 로 크게 잡아, 멀리 있는 물체의 반사라도 잡히면 배선은 정상.   */
-void usDiag() {
-  stop();
-  Serial.println(F("\n=== 초음파 진단 5초 ===  손을 5~20cm 에서 넣었다 뺐다 하세요"));
-  Serial.println(F("A안 TRIG32/ECHO23   B안 TRIG23/ECHO32   (0 = 응답 없음)"));
-  uint32_t end = millis() + 5000;
-  while (millis() < end) {
-    pinMode(32, OUTPUT); pinMode(23, INPUT);
-    digitalWrite(32, LOW);  delayMicroseconds(3);
-    digitalWrite(32, HIGH); delayMicroseconds(10); digitalWrite(32, LOW);
-    unsigned long a = pulseIn(23, HIGH, 30000);
-    delay(40);
-
-    pinMode(23, OUTPUT); pinMode(32, INPUT);
-    digitalWrite(23, LOW);  delayMicroseconds(3);
-    digitalWrite(23, HIGH); delayMicroseconds(10); digitalWrite(23, LOW);
-    unsigned long b = pulseIn(32, HIGH, 30000);
-    delay(40);
-
-    Serial.printf("A %6lu us (%4ld cm)   |   B %6lu us (%4ld cm)\n",
-                  a, a ? (long)(a / 58) : -1L, b, b ? (long)(b / 58) : -1L);
-    delay(120);
-  }
-  pinMode(PIN_TRIG, OUTPUT); digitalWrite(PIN_TRIG, LOW);
-  pinMode(PIN_ECHO, INPUT);
-  Serial.println(F("=== 진단 끝 ===\n"));
-}
-
-void handleHand() {
-  if (!HAND_MODE) return;
-  uint32_t now = millis();
-  if (now - tUS < US_PERIOD_MS) return;
-  tUS = now;
-
-  long cm = readUltrasonicCm();
-  bool r  = (cm > 0 && cm <= HAND_CM);
-
-  if (r != handRaw) { handRaw = r; handSince = now; }          // 원시 상태 변화 시작
-  if (handSince == 0 || handPresent == handRaw) return;
-  if (now - handSince < HAND_MS) return;                       // 아직 지속 부족
-
-  handPresent = handRaw;
-  handSince   = 0;
-
-  if (handPresent) {                       // 손이 들어옴
-    if (state != ST_IDLE) {
-      stop();
-      Serial.println(F(">> 손 감지 - 정지"));
-    } else {
-      Serial.println(F(">> 손 감지 - 출발 준비 (떼면 출발)"));
-    }
-    handArmed = true;                      // 손을 한 번 봤다 -> 떼면 출발
-  } else if (handArmed) {                  // 손을 뗌 -> 출발
-    handArmed = false;
-    if (state == ST_IDLE) { start(); Serial.println(F(">> 손 뗌 - 출발")); }
-  }
 }
 
 // 제어 이력 초기화 (출발 / 정지선 재출발 / 복구 완료 시)
@@ -645,6 +546,12 @@ bool allBright()   { return bright[0] && bright[1] && bright[2] && bright[3]; }
 bool anyDark()     { return !bright[0] || !bright[1] || !bright[2] || !bright[3]; }
 bool innerBright() { return bright[1] && bright[2]; }
 
+// 물리적 좌->우 IR1 IR2 IR3 IR4 기준 정확 패턴
+bool pat1100() { return  bright[0] &&  bright[1] && !bright[2] && !bright[3]; }
+bool pat1110() { return  bright[0] &&  bright[1] &&  bright[2] && !bright[3]; }
+bool pat0011() { return !bright[0] && !bright[1] &&  bright[2] &&  bright[3]; }
+bool pat0111() { return !bright[0] &&  bright[1] &&  bright[2] &&  bright[3]; }
+
 // 안쪽 쌍(IR2/IR3)이 밝아진 시각차 (ms). 정지선이면 작고, 이탈이면 매우 크다.
 uint32_t innerSkew() {
   if (!innerBright()) return 0xFFFFFFFF;
@@ -660,8 +567,6 @@ void setup() {
   pinMode(PIN_LED1, OUTPUT);
   pinMode(PIN_LED2, OUTPUT);
   pinMode(PIN_BTN, INPUT_PULLUP);
-  pinMode(PIN_TRIG, OUTPUT); digitalWrite(PIN_TRIG, LOW);
-  pinMode(PIN_ECHO, INPUT);
 
   analogReadResolution(12);
   analogSetAttenuation(ADC_11db);
@@ -684,11 +589,7 @@ void setup() {
   Serial.println(F("=============================================="));
   printCfg();
 
-  if (HAND_MODE) {
-    Serial.println(F(">> 정지 상태로 대기 중."));
-    Serial.println(F("   초음파 앞(3~20cm)에 손을 댔다가 떼면 출발합니다."));
-    Serial.println(F("   주행 중 다시 손을 대면 정지합니다."));
-  } else if (AUTOSTART_MS > 0) {
+  if (AUTOSTART_MS > 0) {
     autostartAt = millis() + AUTOSTART_MS;
     Serial.printf(">> %d ms 후 자동 출발 (취소하려면 BOOT 버튼)\n", AUTOSTART_MS);
   } else {
@@ -702,7 +603,6 @@ void setup() {
 void loop() {
   handleSerial();
   handleButton();
-  handleHand();
 
   if (autostartAt && millis() >= autostartAt) { autostartAt = 0; start(); }
 
@@ -728,9 +628,6 @@ void loop() {
     bool b = (millis() / 150) % 2;
     digitalWrite(PIN_LED1, b);
     digitalWrite(PIN_LED2, b);
-  } else if (state == ST_STOPLINE) {          // 정지선 규정 시퀀스가 LED 를 직접 제어
-    digitalWrite(PIN_LED1, stopLedOn);
-    digitalWrite(PIN_LED2, stopLedOn);
   } else {
     digitalWrite(PIN_LED1, state == ST_RUN);
     digitalWrite(PIN_LED2, state == ST_STOPLINE || state == ST_RECOVER);
@@ -765,6 +662,31 @@ void runDrive() {
     if (now - allBrightSince >= OFFTRACK_MS) { enterRecover(); return; }
   } else {
     allBrightSince = 0;
+  }
+
+  // ---- 헤어핀은 사전 정지 없이 즉시 피벗 턴 ----
+  // 1100/1110 우회전: 오른쪽 안쪽 바퀴 능동 브레이크 + 왼쪽 바깥 바퀴 PWM 255
+  // 0011/0111 좌회전: 왼쪽 안쪽 바퀴 능동 브레이크 + 오른쪽 바깥 바퀴 PWM 255
+
+  // ---- 헤어핀 1110 / 0111 : 성공 코드의 "직전 조향 유지" + 안쪽 바퀴 능동 브레이크 ----
+  // 1110 : 직전 우조향을 유지하고 오른쪽(안쪽) 바퀴를 1,1로 즉시 제동, 왼쪽은 PWM 255 최고출력
+  if (pat1110()) {
+    innerBrightSince = 0;          // 헤어핀을 정지선 후보로 누적하지 않음
+    steerRel(lastSteer);           // 성공 코드의 핵심: 새 PID 계산 없이 직전 조향 유지
+    driveLRawFwd(HAIRPIN_PWM);
+    brakeRActive();
+    lastBase = HAIRPIN_PWM;
+    return;
+  }
+
+  // 0111 : 직전 좌조향을 유지하고 왼쪽(안쪽) 바퀴를 1,1로 즉시 제동, 오른쪽은 PWM 255 최고출력
+  if (pat0111()) {
+    innerBrightSince = 0;
+    steerRel(lastSteer);
+    brakeLActive();
+    driveRRawFwd(HAIRPIN_PWM);
+    lastBase = HAIRPIN_PWM;
+    return;
   }
 
   // ---- 정지선 감지 : 안쪽 쌍(IR2/IR3) 동시 밝음이 게이트 ----
@@ -852,10 +774,10 @@ void runDrive() {
         latchLowSince = 0;
       }
     }
-    if (latchDir != 0) steer = latchDir * STEER_MAX;   // 최대 조향으로 고정
+    if (latchDir != 0) steer = (latchDir > 0) ? STEER_MAX_R : -STEER_MAX_L;   // 방향별 최대 조향으로 고정
   }
 
-  steer = constrain(steer, -STEER_MAX, STEER_MAX);
+  steer = constrain(steer, -STEER_MAX_L, STEER_MAX_R);
   prevError = error;
 
   // ---- 속도 스케줄링 : 편차가 '지속'될 때만 감속 ----
@@ -906,7 +828,26 @@ void runDrive() {
   lastBase = base;
 
   steerRel(steer);
-  driveRear(base, steer);
+
+  // ---- 헤어핀 1100 / 0011 : 성공 코드의 PID 조향 + 안쪽 바퀴 능동 브레이크 ----
+  // 1100 = 우회전 : 계산된 우조향을 그대로 쓰고, 오른쪽(안쪽)을 1,1 브레이크. 왼쪽 PWM 255 최고출력.
+  if (pat1100()) {
+    driveLRawFwd(HAIRPIN_PWM);
+    brakeRActive();
+    lastBase = HAIRPIN_PWM;
+    return;
+  }
+
+  // 0011 = 좌회전 : 계산된 좌조향을 그대로 쓰고, 왼쪽(안쪽)을 1,1 브레이크. 오른쪽 PWM 255 최고출력.
+  if (pat0011()) {
+    brakeLActive();
+    driveRRawFwd(HAIRPIN_PWM);
+    lastBase = HAIRPIN_PWM;
+    return;
+  }
+
+  // 그 외 일반 주행은 사용자 지정 최종 PWM 좌 220 / 우 132.
+  driveFixedRun();
 }
 
 /* --------------------------- 정지선 처리 --------------------------------- */
@@ -922,38 +863,23 @@ void enterStopline() {
   stopPhaseEnd = millis() + BRAKE_MS;
   stopCount++;
   steerRel(0);                 // 정지선은 도로에 수직 -> 직진으로 서는 게 맞다
-  motorsBrakeHold();
-  stopLedOn = false;           // 정지가 완료되기 전에는 LED 를 켜지 않는다
-  Serial.printf(">> 정지선 %d번 감지 - 제동\n", stopCount);
+  motorsBrake();
+  Serial.printf(">> 정지선 %d번 감지 - 브레이크\n", stopCount);
 }
 
 void runStopline() {
   uint32_t now = millis();
-  motorsBrakeHold();          // 시퀀스 내내 제동 유지 (프리휠로 밀리는 것 방지)
   if (now < stopPhaseEnd) return;
 
   switch (stopPhase) {
-    case 0:                                  // 제동 완료 -> LED 시퀀스 시작
-      stopLedOn    = true;                   // ON
+    case 0:
+      motorsOff();
       stopPhase    = 1;
-      stopPhaseEnd = now + STOP_LED_MS;
-      Serial.println(F(">> 정지 완료 - LED ON"));
+      stopPhaseEnd = now + STOP_MS;
+      Serial.println(F(">> 정지 1초"));
       break;
 
     case 1:
-      stopLedOn    = false;                  // OFF
-      stopPhase    = 2;
-      stopPhaseEnd = now + STOP_LED_MS;
-      break;
-
-    case 2:
-      stopLedOn    = true;                   // ON
-      stopPhase    = 3;
-      stopPhaseEnd = now + STOP_LED_MS;
-      break;
-
-    case 3:                                  // 마지막 OFF -> 출발
-      stopLedOn        = false;
       lockoutUntil     = now + LOCKOUT_MS;   // 채터링 방지용 최소 시간
       stoplineArmed    = false;              // 이 선을 벗어나야 다시 무장된다
       resumeDeadline   = now + RESUME_CHK;
@@ -1007,7 +933,7 @@ void runRecover() {
   }
 
   // 2단계 : 밀렸던 반대쪽으로 조향을 걸고 전진하며 검정 탐색
-  int s = (lastDir > 0) ? STEER_MAX : -STEER_MAX;   // 좌측밀림이면 우조향
+  int s = (lastDir > 0) ? STEER_MAX_R : -STEER_MAX_L;   // 좌측밀림이면 우조향
   steerRel(s);
   driveRear(SEEK_DUTY, s);
 
@@ -1041,7 +967,7 @@ void startCircle(int dir) {
 }
 
 void runCircle() {
-  int s = circleDir * STEER_MAX;
+  int s = (circleDir > 0) ? STEER_MAX_R : -STEER_MAX_L;
   steerRel(s);
   if (millis() >= circleEnd) { stop(); return; }
   driveRear(CIRCLE_DUTY, s);
@@ -1155,7 +1081,7 @@ void saveCalib() {
   prefs.begin("linetracer", false);
   prefs.putBytes("blk2", IR_BLACK, sizeof(IR_BLACK));
   prefs.putBytes("wht2", IR_WHITE, sizeof(IR_WHITE));
-  prefs.putInt("trim", steerCenter);
+  prefs.putInt("trim2", steerCenter);
   prefs.putFloat("mtrim", TRIM);
   prefs.end();
 }
@@ -1167,7 +1093,7 @@ void loadCalib() {
     prefs.getBytes("wht2", IR_WHITE, sizeof(IR_WHITE));
     Serial.println(F("(저장된 캘리브레이션 값 로드)"));
   }
-  if (prefs.isKey("trim"))  steerCenter = prefs.getInt("trim", STEER_CENTER_DEF);
+  if (prefs.isKey("trim2")) steerCenter = prefs.getInt("trim2", STEER_CENTER_DEF);
   if (prefs.isKey("mtrim")) TRIM = prefs.getFloat("mtrim", 0.0f);
   prefs.end();
 }
@@ -1229,14 +1155,6 @@ void handleSerial() {
       case ']': LATCH_IN = min(0.90f, LATCH_IN + 0.05f); printCfg(); break;
       case '[': LATCH_IN = max(0.05f, LATCH_IN - 0.05f); printCfg(); break;
       case 'n': LATCH_ON = !LATCH_ON; printCfg(); break;
-      case 'm': HAND_MODE = !HAND_MODE; printCfg(); break;
-      case 'q': usDiag(); break;
-      case 'U': HAND_CM = min(30, HAND_CM + 2); printCfg(); break;
-      case 'u': HAND_CM = max(3,  HAND_CM - 2); printCfg(); break;
-      case 'A': OUTER_MAX = min(255, OUTER_MAX + 10); printCfg(); break;
-      case 'a': OUTER_MAX = max(100, OUTER_MAX - 10); printCfg(); break;
-      case 'H': INNER_MIN_FWD = min(120, INNER_MIN_FWD + 10); printCfg(); break;
-      case 'h': INNER_MIN_FWD = max(0, INNER_MIN_FWD - 10); printCfg(); break;
       case 'Z': TRIM = min( TRIM_MAX, TRIM + 0.01f); saveCalib(); printCfg(); break;
       case 'z': TRIM = max(-TRIM_MAX, TRIM - 0.01f); saveCalib(); printCfg(); break;
       case 'Y': V_CHICANE = min(V_MAX, V_CHICANE + 5); printCfg(); break;
@@ -1276,19 +1194,18 @@ void handleButton() {
 void printCfg() {
   Serial.printf("\n[설정] V_MAX %d  V_MIN %d  KP %.0f  KD %.0f  KI %.0f  K_SLOW %.0f  K_PROG %.1f\n",
                 V_MAX, V_MIN, KP, KD, KI, K_SLOW, K_PROG);
-  Serial.printf("[조향] 중립 %d us  가동 +-%d us  뒷바퀴차동 %.2f\n",
-                steerCenter, STEER_MAX, DIFF_GAIN);
-  Serial.printf("[모터보정] TRIM %+.2f  (좌 x%.2f / 우 x%.2f - 약한 쪽만 증폭)\n",
-                TRIM, TRIM>0 ? 1.0f+TRIM : 1.0f, TRIM<0 ? 1.0f-TRIM : 1.0f);
-  Serial.printf("[뒷바퀴차동] %.2f  안쪽하한 %d  바깥최대 %d\n",
-                DIFF_GAIN, INNER_MIN_FWD, OUTER_MAX);
+  Serial.printf("[조향] 중립 %d us  좌 -%d / 우 +%d us  (끝점 %d / %d)  뒷바퀴차동 %.2f\n",
+                steerCenter, STEER_MAX_L, STEER_MAX_R,
+                steerCenter - STEER_MAX_L, steerCenter + STEER_MAX_R, DIFF_GAIN);
+  Serial.printf("[모터보정] TRIM %+.2f  (좌 x%.2f / 우 x%.2f)\n",
+                TRIM, 1.0f+TRIM, 1.0f-TRIM);
+  Serial.printf("[뒷바퀴차동] %.2f  (안쪽 최소 전진 %d - 양쪽 다 전진 유지)\n",
+                DIFF_GAIN, INNER_MIN_FWD);
   Serial.printf("[조향래치] %s  진입 %.2f / 해제 %.2f  (현재 %s)\n",
                 LATCH_ON ? "ON" : "OFF", LATCH_IN, LATCH_OUT,
                 latchDir == 0 ? "-" : (latchDir > 0 ? "우 고정" : "좌 고정"));
   Serial.printf("[코너직후] V_CORNER %d  유지 %dms  (오차 %.2f 초과 시 발동)\n",
                 V_CORNER, CORNER_HOLD_MS, CORNER_ERR);
-  Serial.printf("[손 제어] %s  감지거리 %dcm  (현재 %s)\n",
-                HAND_MODE ? "ON" : "OFF", HAND_CM, handPresent ? "손 있음" : "없음");
   Serial.printf("[연속코너] V_CHICANE %d  (%d회 전환/%dms 이면 발동, 현재 %s)\n",
                 V_CHICANE, CHIC_FLIPS, CHIC_WIN_MS, chicane ? "발동중" : "-");
   Serial.printf("[저속구간] V_SLOW %d, 적용 정지선 ", V_SLOW);
