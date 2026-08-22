@@ -115,8 +115,8 @@ int   HAND_CM   = 15;        // 이 거리(cm) 안이면 '손이 있다'  (u/U �
      앞바퀴를 36도까지 꺾으면 타이어가 심하게 끌려서 직선보다 부하가 훨씬 크다.
      직선에서 도는 출력이라도 코너에서는 못 이기고 멈춘다(실주행으로 확인).
      그래서 코너 최저 출력을 넉넉히 잡는다. 코너에서 멈추면 더 올릴 것.       */
-int V_MAX  = 220;   // 직선 최고속. 코너 상한(V_CORNER/V_CHICANE)은 별도로 걸린다
-int V_MIN  = 130;
+int V_MAX  = 250;   // 직선 최고속. 코너 상한(V_CORNER/V_CHICANE)은 별도로 걸린다
+int V_MIN  = 155;
 
 /* --- 정지선 번호 기반 저속 구간 -------------------------------------------
    정지선은 이 트랙에서 유일하게 안정적으로 인식되는 지형지물이라, 세어 두면
@@ -174,7 +174,12 @@ float KI     = 220.0f;   // 평탄구간 탈출력. 복귀가 굼뜨면 올릴 �
      비례 제어가 중간값에 머물 수 있어야 부드럽게 간다.                        */
 float K_PROG = 3.0f;
 #define I_MAX    0.30f   // 적분 상한 (조향 기여 최대 KI*I_MAX = 90us)
-#define I_BAND   0.10f   // 이만큼 벗어나야 적분 시작
+#define I_BAND   0.03f   // 이만큼 벗어나야 적분 시작.
+                         // ★ 0.10 이면 직진 구간(|e|<0.10)에서 적분이 아예 안 돈다.
+                         //   그 구간은 비례항만 남는데 e=0.05 에서 조향이 8us(0.7도)
+                         //   뿐이라, 모터 편차 같은 일정한 외란을 못 이기고 한쪽으로
+                         //   치우친 채 평형을 잡는다(정상상태 오차). 적분을 열어주면
+                         //   그 외란을 스스로 상쇄한다. 코너(|e|>0.10)는 동작 동일.
 #define I_RATE     4.0f  // 적분 누적 속도 배수. 1.0 이면 상한까지 0.75초가 걸려
                          // 코너에서 너무 늦다. 4.0 이면 약 0.19초.
 #define I_LEAK   0.997f  // 매 주기 누설 (τ약 1.7초)
@@ -185,7 +190,7 @@ float K_PROG = 3.0f;
    필요 조향각(약 25도)이 서보 가동범위(22도)에 육박해서 여유가 거의 없다.
    즉 속도로 반경을 벌 수 없으므로 코너에서는 확실히 줄여야 한다.
    코너에서 밖으로 밀리면(언더스티어) 더 올릴 것.                             */
-float K_SLOW = 60.0f;
+float K_SLOW = 35.0f;
 /* 저역통과 계수를 비대칭으로 둔다.
    감속(오차 증가)은 빠르게, 가속(오차 감소)은 느리게.
    대칭이면 연속 코너 사이의 짧은 직선에서도 속도가 다시 올라가(계산상 60->82)
@@ -206,8 +211,10 @@ float K_SLOW = 60.0f;
    첫 코너 직후부터 걸리므로 훨씬 빠르다. 둘은 같이 쓴다.
    단독 코너 뒤에도 이 시간만큼 느려지므로 랩타임을 조금 잃는 것이 대가다.     */
 #define CORNER_ERR      0.35f   // 이 오차를 넘으면 '코너를 겪었다'로 판정
-#define CORNER_HOLD_MS   1800   // 그 이후 속도 상한을 낮게 유지할 시간
-int V_CORNER = 150;             // 코너 직후 구간 속도 상한
+int CORNER_HOLD_MS = 600;       // 그 이후 속도 상한을 낮게 유지할 시간 (o/O 키)
+                                // 1800 이면 주행의 92%가 이 모드에 물려 평균속도가
+                                // 136 에 묶였다. 코너를 빠져나오면 빨리 풀어준다.
+int V_CORNER = 190;             // 코너 직후 구간 속도 상한
 
 /* --- 연속 코너(지그재그) 감지 ------------------------------------------------
    단일 코너는 통과 후 직선에서 자세를 회복할 여유가 있지만, 90도 코너가 연달아
@@ -221,10 +228,10 @@ int V_CORNER = 150;             // 코너 직후 구간 속도 상한
 #define CHIC_ERR     0.30f   // 이 크기를 넘는 오차만 부호 전환으로 센다 (노이즈 배제)
 #define CHIC_WIN_MS   1600   // 관찰 창
 #define CHIC_FLIPS       2   // 창 안에 이만큼 전환되면 연속 코너로 판정
-int V_CHICANE = 135;         // 연속 코너 구간 속도 상한 (V_MIN 보다 낮게)
+int V_CHICANE = 170;         // 연속 코너 구간 속도 상한
 /* 판정은 '두 번째 전환' 이후에야 켜지므로 그대로 두면 굽이마다 껐다 켜졌다 한다.
    한 번 발동하면 이만큼 유지해서 구간 전체를 낮은 속도로 통과시킨다. */
-#define CHIC_HOLD_MS  2500
+int CHIC_HOLD_MS = 1000;     // 연속 코너 유지 시간 (b/B 키)
 
 /* --- 조향 래치 ------------------------------------------------------------
    이 차의 센서는 사실상 이진이다 — 중앙에서 20mm만 벗어나도 바깥 센서가 포화되고,
@@ -293,8 +300,14 @@ int OUTER_MAX = 255;
 /* --- 센서 가중치 -----------------------------------------------------------
    바깥(IR1/IR4)은 경계선에서 5mm, 안쪽(IR2/IR3)은 45mm 떨어져 있다.
    안쪽이 반응했다면 훨씬 심각하므로 가중치가 크다.                          */
-#define W_OUT  1.0f      // IR1, IR4
-#define W_IN   1.5f      // IR2, IR3
+// ★ 바깥 센서 가중치가 안쪽보다 커야 한다. 실측(40초 주행)에서 차가 왼쪽 흰 선을
+//   1.4초간 계속 밟고 있는데(1000, L외=1.00) 조향이 +170us 밖에 안 나갔다.
+//   원인: 바깥 센서 하나만 켜졌을 때 error = W_OUT/(W_OUT+W_IN) = 1.0/2.5 = 0.40
+//   에서 포화한다. 최대 조향의 절반만 쓰고 선 위에 눌러앉는다.
+//   1.5/1.0 으로 바꾸면 0.40 -> 0.60 이 되어 조향이 198us -> 318us 로 오른다.
+//   나누는 값(2.5)은 그대로라 1100/0011 은 정확히 1.0 로 유지된다 = 코너 동작 불변.
+#define W_OUT  1.5f      // IR1, IR4 (바깥) - 이탈 신호이므로 크게
+#define W_IN   1.0f      // IR2, IR3 (안쪽)
 
 /* --- 좌우 모터 출력 보정 ----------------------------------------------------
    좌우 모터의 힘이 달라 직진 시 한쪽으로 밀리는 것을 보정한다.
@@ -305,7 +318,8 @@ int OUTER_MAX = 255;
    (st 양수)으로 버티게 되므로, 그때 TRIM 을 올려 왼쪽 모터를 키우면 된다.
    즉 '직선 평균 st 의 부호'와 'TRIM 을 움직일 방향'이 같다.
    z / Z 키로 0.01씩 조정하며 NVS 에 저장된다.                                 */
-float TRIM = 0.20f;   // 실측: 왼쪽 모터가 확연히 느림 -> 왼쪽만 증폭 (직선 220 -> 255)
+float TRIM = 0.25f;   // 왼쪽이 255 에 고정되도록 잡은 값. V_MAX 를 낮추면
+                      // 왼쪽은 255 그대로고 오른쪽만 줄어 좌우 차이가 커진다.
 #define TRIM_MAX 0.30f
 
 /* --- 모터 데드존 -----------------------------------------------------------
@@ -388,6 +402,7 @@ int      circleDir = 0;          // -1 좌, +1 우
 uint32_t circleEnd = 0;
 #define CIRCLE_MS   6000
 #define CIRCLE_DUTY   70
+#define STRAIGHT_MS 1200     // 직진 테스트 길이 ('3' 키)
 
 /* --- 블랙박스 로거 ---------------------------------------------------------
    USB 없이 실주행한 뒤, 연결해서 L 명령으로 덤프한다.
@@ -410,6 +425,52 @@ bool     bright[4];
 float    error = 0, prevError = 0;
 float    integ = 0;
 float    errLP = 0;
+
+/* --- 직진 구간 조향 완화 -------------------------------------------------
+   코너는 항상 느리고(V_CORNER 이하) 직진은 항상 빠르다. 그래서 '실제 속도'를
+   보면 코너를 건드리지 않고 직진에서만 조향을 줄일 수 있다.
+
+   ※ 명령 속도(base)를 그대로 쓰면 안 된다. 직진에서 바깥 센서가 선을 스치는
+     순간 코너 판정이 걸려 base 가 즉시 175 로 떨어지지만, 차는 관성으로 아직
+     230 으로 달리고 있다. 그래서 저역통과(τ약 0.25초)로 실제 속도를 따라간다.
+
+   직진 고속에서 스치듯 물린 선에 조향을 꽉 주면 반대편으로 넘어가 이탈한다.
+   속도가 붙어 있을수록 같은 조향각이 만드는 횡방향 이동이 크기 때문이다.
+   느려지면 완화가 저절로 풀려 조향 권한이 되돌아온다.                       */
+float    vLP = 0;             // 속도 저역통과 (실제 속도 추정)
+// 완화 시작 속도는 반드시 코너 속도보다 위여야 한다. 고정값으로 두면 V_CORNER 를
+// 그 위로 올렸을 때 코너에도 완화가 걸려 조향이 약해진다. V_CORNER 에 붙여둔다.
+#define  STR_SOFT_V  (V_CORNER + 5)
+float    STR_SOFT_G = 0.22f;  // V_MAX 에서의 조향 배율 (e/E 키)
+#define  STR_SOFT_FLOOR 0.6f  // 속도가 순간 떨어져도 유지할 최소 완화 비율
+float    STR_DEEP = 0.85f;    // 바깥 센서가 이보다 깊게 물리면 완화 해제 (j/J 키)
+
+/* --- 정지선 재출발 직후 --------------------------------------------------
+   정지선은 흰색이라 재출발 순간 센서 4개가 전부 밝다. 가중합이 서로 상쇄되어
+   error 가 0 이 되고, 제어기는 '중앙에 잘 있다'고 판단해 조향을 안 넣는다.
+   즉 눈을 감은 채로 0 -> 250 까지 가속한다. 이 구간에서 약한 왼쪽 모터가
+   그대로 드러나 차가 왼쪽으로 밀린다.
+
+   게다가 재출발 때 resetControl() 이 vLP 를 0 으로 지우는데, 우측 감쇠(rCut)는
+   vLP 가 195 를 넘어야 걸린다. 0 에서 195 까지 올라오는 데 약 0.4초가 걸리므로,
+   정확히 보정이 가장 필요한 순간에 보정이 꺼져 있었다.
+
+   그래서 이 구간에서는 (1) 속도를 낮춰 눈감은 거리를 줄이고
+                        (2) 좌우 보정을 즉시 최대로 건다.                    */
+uint32_t launchUntil = 0;
+int      LAUNCH_MS   = 1000;  // 재출발 후 이 시간 동안 적용 (T/G 키)
+int      V_LAUNCH    = 175;   // 그동안의 속도 상한 (N/M 키)
+
+/* --- 직진 구간 우측 모터 감쇠 -------------------------------------------
+   왼쪽 모터가 약해서 TRIM 으로 왼쪽만 키워 왔는데, V_MAX 가 250 이 되면서
+   왼쪽 명령이 250*1.25 = 312 -> 255 로 잘린다. 실효 보정이 255/250 = 1.02,
+   즉 사실상 사라졌다. 왼쪽이 이미 상한이라 더 키울 방법이 없다.
+   남은 수단은 오른쪽을 깎는 것뿐이다.
+
+   단, 코너에서 깎으면 좌회전 때 바깥(우측) 바퀴 출력이 줄어 회두력을 잃는다.
+   그래서 조향 완화와 똑같은 램프(t)를 써서 직진에서만 적용한다.          */
+float    R_CUT = 0.12f;       // 직진에서 우측 모터를 깎는 비율 (r/R 키)
+float    rCut  = 0.0f;        // 이번 주기에 실제로 적용할 값
 float    dErrF = 0;              // 저역통과한 미분 (노이즈 스파이크 제거)
 int      lastESign = 0;          // 마지막으로 0 이 아니었던 오차 부호 (적분 리셋 판정용)
 int      lastSteer = 0;          // 마지막 조향 us (중립 기준 상대값)
@@ -494,7 +555,7 @@ void driveL(int v) {
   pwmW(PIN_L_IN2, CH_L2, v > 0 ? d : 0);
 }
 void driveR(int v) {
-  int d = (int)(abs(v) * (TRIM < 0 ? 1.0f - TRIM : 1.0f));   // 우측은 TRIM<0 일 때만 증폭
+  int d = (int)(abs(v) * (TRIM < 0 ? 1.0f - TRIM : 1.0f) * (1.0f - rCut));  // 직진에서 rCut 만큼 감쇠
   if (d > 0) d = map(d, 1, PWM_MAX, PWM_DEADZONE_R, PWM_MAX);
   d = constrain(d, 0, PWM_MAX);
   pwmW(PIN_R_IN1, CH_R1, v < 0 ? d : 0);
@@ -619,7 +680,7 @@ void resetControl() {
   latchDir = 0; latchHighSince = 0; latchLowSince = 0;
   for (int i = 0; i < CHIC_N; i++) flipTimes[i] = 0;
   flipIdx = 0; prevSign = 0; chicane = false; chicUntil = 0; cornerUntil = 0;
-  dErrF = 0; lastESign = 0;
+  dErrF = 0; lastESign = 0; vLP = 0; rCut = 0; launchUntil = 0;
 }
 
 /* ------------------------------ 센서 ------------------------------------ */
@@ -773,8 +834,17 @@ void runDrive() {
       innerBrightSince = now;
       errBeforeBright  = prevError;
     }
+    // ★ 직전 오차 게이트(0.45)가 진짜 정지선을 걸러내고 있었다. 차가 조향을
+    //   크게 넣은 채로 정지선에 들어가면 직전 오차가 0.60 이라 무조건 탈락한다.
+    //   실측 로그에서 1111 / 1110 을 여러 번 지나쳤는데 한 번도 정지 안 했다.
+    //
+    //   밝은 센서 '개수'가 훨씬 나은 구분자다. 코너는 한쪽 두 개(1100/0011)가
+    //   최대지만, 정지선은 가로로 가로지르므로 3~4 개가 동시에 밝아진다.
+    //   3 개 이상이면 정지선 특징이 확실하니 직전 오차는 보지 않는다.
+    int   nB      = bright[0] + bright[1] + bright[2] + bright[3];
+    float errGate = (nB >= 3) ? 9.9f : 0.45f;
     if (stoplineArmed && now - innerBrightSince >= CONFIRM_MS &&
-        innerSkew() <= SKEW_MS && fabs(errBeforeBright) < 0.45f &&
+        innerSkew() <= SKEW_MS && fabs(errBeforeBright) < errGate &&
         now >= lockoutUntil) {
       enterStopline();
       return;
@@ -901,9 +971,57 @@ void runDrive() {
   int vTop = slowZone ? V_SLOW : V_MAX;
   if (now < cornerUntil) vTop = min(vTop, V_CORNER); // 코너 직후 - 경계 태세
   if (chicane)           vTop = min(vTop, V_CHICANE);// 연속 코너 - 더 낮게
+  if (now < launchUntil) vTop = min(vTop, V_LAUNCH); // 정지선 재출발 직후
   int vFloor = min(V_MIN, vTop);                     // 상한이 V_MIN 보다 낮을 수 있다
   int base = constrain(vTop - (int)(K_SLOW * slowSig), vFloor, vTop);
   lastBase = base;
+
+  // ---- 직진 구간 조향 완화 (위 STR_SOFT_V 주석 참고) ----
+  // ★ 속도만으로 직진을 판정하면 안 된다. 직진에서 바깥 센서가 선을 스치는
+  //   순간 코너 판정(오차 0.60 > CORNER_ERR 0.35)이 걸려 명령 속도가 190 으로
+  //   떨어지고, vLP 가 따라 내려가면서 완화가 0.25초 만에 거의 풀린다.
+  //   조향이 가장 크게 들어가는 바로 그 순간에 완화가 사라지는 구조였다.
+  //
+  //   그래서 '안쪽 센서'로 판정한다. 코너는 반드시 1100/0011 까지 가서 안쪽이
+  //   밝아지지만, 직진에서 선을 스칠 때는 1000/0001 로 안쪽이 어둡다.
+  //   판정이 즉각적이고 속도 변화에 흔들리지 않는다.
+  vLP += ((float)base - vLP) * 0.02f;                 // τ 약 0.25초
+
+  // ★ 완화를 걸어도 되는 곳은 '확실한 직진' 뿐이다. 조건 네 개를 모두 만족할
+  //   때만 건다. 하나라도 아니면 예전과 똑같이 최대 조향이 나간다.
+  //
+  //   1) 안쪽 센서가 둘 다 어둡다
+  //   2) 바깥 센서가 깊게 물리지 않았다 (실측: 직진 스침 0.12~0.55,
+  //      코너 진입 0.98~1.00. 깊이만으로 첫 주기에 바로 갈린다)
+  //   3) 코너 직후 모드가 아니다      (cornerUntil)
+  //   4) 연속 코너 모드가 아니다      (chicane)
+  //
+  //   3·4 는 이미 코너를 잘 돌던 검증된 판정이다. 여기 들어가면 완화를 아예
+  //   빼서 그때의 동작을 그대로 되돌린다. 시간 기준(150ms)으로 걸렀더니
+  //   코너 진입 첫 150ms 가 깎여 연속 코너 진입에서 이탈했다.
+  bool soften = !bright[1] && !bright[2]
+             && nrm[0] < STR_DEEP && nrm[3] < STR_DEEP
+             && now >= cornerUntil && !chicane;
+
+  if (soften && V_MAX > STR_SOFT_V) {
+    float t = (vLP - STR_SOFT_V) / (float)(V_MAX - STR_SOFT_V);
+    t = constrain(t, 0.0f, 1.0f);
+    if (t < STR_SOFT_FLOOR) t = STR_SOFT_FLOOR;       // 속도가 꺼져도 완화 유지
+    steer = (int)(steer * (1.0f - (1.0f - STR_SOFT_G) * t));
+  }
+
+  // ---- 좌우 보정 : '똑바로 가려는 정도'에 비례해서 항상 건다 ----
+  // ★ 이전에는 직진 완화가 걸린 구간에서만 보정했다. 그래서 분기점처럼 양쪽
+  //   흰 선이 다 센서 밖에 있는 넓은 검정 구간이나, 코너 직후 모드(cornerUntil)
+  //   에서는 보정이 0 이었다. 하필 그 구간이 오차 0 = 눈감은 구간이라, 약한
+  //   왼쪽 모터가 그대로 드러나 차가 왼쪽으로 밀렸다.
+  //
+  //   조향 크기로 거는 게 물리적으로 맞다.
+  //     조향 0   = 똑바로 가려는 중 -> 좌우 균형이 전부다. 보정 최대.
+  //     조향 최대 = 코너            -> 차동 구동이 지배적. 보정 0 으로 빼서
+  //                                   바깥 바퀴 출력을 온전히 남긴다.
+  float sfrac = fabs((float)steer) / (float)STEER_MAX;
+  rCut = R_CUT * (1.0f - constrain(sfrac, 0.0f, 1.0f));
 
   steerRel(steer);
   driveRear(base, steer);
@@ -960,6 +1078,7 @@ void runStopline() {
       innerBrightSince = 0;
       allBrightSince   = 0;
       resetControl();
+      launchUntil = now + LAUNCH_MS;   // 흰 선 위 = 오차 0 구간을 안전하게 통과
       state = ST_RUN;
 
       if (isSlowStop(stopCount)) {       // 이 정지선 뒤는 까다로운 구간 -> 저속 진입
@@ -1032,8 +1151,16 @@ void runRecover() {
 /* ------------------------ 원 주행 테스트 (반경 실측) ---------------------- */
 void startCircle(int dir) {
   circleDir = dir;
-  circleEnd = millis() + CIRCLE_MS;
+  circleEnd = millis() + (dir == 0 ? STRAIGHT_MS : CIRCLE_MS);
   state     = ST_CIRCLE;
+  if (dir == 0) {
+    Serial.printf("\n>> 직진 테스트 (조향 중립, 속도 %d, %.1f초)\n",
+                  V_MAX, STRAIGHT_MS / 1000.0f);
+    Serial.println(F("   평평한 바닥에서, 앞이 트인 곳에서 실행하세요."));
+    Serial.println(F("   왼쪽으로 휘면 R 키(우측 감쇠 up), 오른쪽으로 휘면 r 키."));
+    Serial.println(F("   감쇠를 20% 넘게 줘도 계속 휘면 조향 중립(,/. 키)을 봐야 합니다."));
+    return;
+  }
   Serial.printf("\n>> 원 주행 테스트 (%s 최대조향, %d초)\n",
                 dir > 0 ? "우" : "좌", CIRCLE_MS / 1000);
   Serial.println(F("   차가 그린 원의 '지름'을 자로 재세요."));
@@ -1041,11 +1168,14 @@ void startCircle(int dir) {
 }
 
 void runCircle() {
-  int s = circleDir * STEER_MAX;
+  int s    = circleDir * STEER_MAX;
+  int duty = (circleDir == 0) ? V_MAX : CIRCLE_DUTY;
   steerRel(s);
   if (millis() >= circleEnd) { stop(); return; }
-  driveRear(CIRCLE_DUTY, s);
-  lastBase = CIRCLE_DUTY;
+  // 실주행과 같은 좌우 보정을 걸어야 테스트가 의미가 있다
+  rCut = R_CUT * (1.0f - fabs((float)s) / (float)STEER_MAX);
+  driveRear(duty, s);
+  lastBase = duty;
 }
 
 /* ---------------------------- 블랙박스 로거 ------------------------------- */
@@ -1243,12 +1373,27 @@ void handleSerial() {
       case 'y': V_CHICANE = max(40, V_CHICANE - 5); printCfg(); break;
       case 'W': V_CORNER = min(V_MAX, V_CORNER + 5); printCfg(); break;
       case 'w': V_CORNER = max(50, V_CORNER - 5); printCfg(); break;
+      case 'E': STR_SOFT_G = min(1.00f, STR_SOFT_G + 0.05f); printCfg(); break;
+      case 'e': STR_SOFT_G = max(0.20f, STR_SOFT_G - 0.05f); printCfg(); break;
+      case 'J': STR_DEEP = min(1.00f, STR_DEEP + 0.05f); printCfg(); break;
+      case 'j': STR_DEEP = max(0.10f, STR_DEEP - 0.05f); printCfg(); break;
+      case 'N': V_LAUNCH = min(V_MAX, V_LAUNCH + 5); printCfg(); break;
+      case 'M': V_LAUNCH = max(   60, V_LAUNCH - 5); printCfg(); break;
+      case 'T': LAUNCH_MS = min(3000, LAUNCH_MS + 100); printCfg(); break;
+      case 'G': LAUNCH_MS = max(   0, LAUNCH_MS - 100); printCfg(); break;
+      case 'R': R_CUT = min(0.40f, R_CUT + 0.02f); printCfg(); break;
+      case 'r': R_CUT = max(0.00f, R_CUT - 0.02f); printCfg(); break;
+      case 'O': CORNER_HOLD_MS = min(3000, CORNER_HOLD_MS + 100); printCfg(); break;
+      case 'o': CORNER_HOLD_MS = max(   0, CORNER_HOLD_MS - 100); printCfg(); break;
+      case 'B': CHIC_HOLD_MS   = min(4000, CHIC_HOLD_MS   + 100); printCfg(); break;
+      case 'b': CHIC_HOLD_MS   = max(   0, CHIC_HOLD_MS   - 100); printCfg(); break;
       case 'F': DIFF_GAIN = min(DIFF_MAX, DIFF_GAIN + 0.1f); printCfg(); break;
       case 'f': DIFF_GAIN = max(0.0f, DIFF_GAIN - 0.1f); printCfg(); break;
       case '.': steerCenter += 5; steerRel(lastSteer); saveCalib(); printCfg(); break;
       case ',': steerCenter -= 5; steerRel(lastSteer); saveCalib(); printCfg(); break;
       case '1': startCircle(-1); break;   // 좌 최대조향 원 주행
       case '2': startCircle(+1); break;   // 우 최대조향 원 주행
+      case '3': startCircle( 0); break;   // 직진 테스트 (좌우 균형 확인)
       case 'L': telem = false; dumpLog(); break;
       case 'C': clearLog(); Serial.println(F(">> 로그 초기화 (재무장)")); break;
       case 't': telem = !telem; break;
@@ -1287,10 +1432,15 @@ void printCfg() {
                 latchDir == 0 ? "-" : (latchDir > 0 ? "우 고정" : "좌 고정"));
   Serial.printf("[코너직후] V_CORNER %d  유지 %dms  (오차 %.2f 초과 시 발동)\n",
                 V_CORNER, CORNER_HOLD_MS, CORNER_ERR);
+  Serial.printf("[직진완화] 속도 %d 부터 시작, V_MAX 에서 조향 x%.2f  우측감쇠 %.0f%%  (속도추정 %.0f)\n",
+                STR_SOFT_V, STR_SOFT_G, R_CUT * 100.0f, vLP);
+  Serial.printf("[직진완화] 바깥센서 %.2f 이상 물리거나 코너/연속코너 모드면 완화 해제\n", STR_DEEP);
+  Serial.printf("[재출발]  정지선 후 %dms 동안 속도 %d 제한 + 우측감쇠 즉시 적용\n",
+                LAUNCH_MS, V_LAUNCH);
   Serial.printf("[손 제어] %s  감지거리 %dcm  (현재 %s)\n",
                 HAND_MODE ? "ON" : "OFF", HAND_CM, handPresent ? "손 있음" : "없음");
-  Serial.printf("[연속코너] V_CHICANE %d  (%d회 전환/%dms 이면 발동, 현재 %s)\n",
-                V_CHICANE, CHIC_FLIPS, CHIC_WIN_MS, chicane ? "발동중" : "-");
+  Serial.printf("[연속코너] V_CHICANE %d  유지 %dms  (%d회 전환/%dms 이면 발동, 현재 %s)\n",
+                V_CHICANE, CHIC_HOLD_MS, CHIC_FLIPS, CHIC_WIN_MS, chicane ? "발동중" : "-");
   Serial.printf("[저속구간] V_SLOW %d, 적용 정지선 ", V_SLOW);
   for (int i = 0; SLOW_AFTER_STOP[i] != 0; i++) Serial.printf("%d ", SLOW_AFTER_STOP[i]);
   Serial.printf(" (현재 #%d %s)\n", stopCount, slowZone ? "저속중" : "-");
